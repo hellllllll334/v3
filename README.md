@@ -31,6 +31,7 @@ Supported formats: `.litematic`, `.schem` / `.schm` (WorldEdit / Sponge v2 and v
 8. Turn the module on. The module list shows its progress, for example `1520/8000 building`.
 
 ## Other useful settings
+- **baritone-no-drops** (on): while it runs, Baritone won't drop more than 1 block, so it doesn't fall into holes it can't climb out of. If it still gets stuck in a hole, it flies straight up out of it with the elytra.
 - **max-distance** (1000): it refuses to start if the build is further than this, and never travels further. If you see "origin is 0, 0, 0" or "the build is ... blocks away", the Litematica placement wasn't found (save the schematic and place it in Litematica) or the origin setting is wrong.
 - **debug-messages** (on): says in chat what step it's on. Turn off once everything works.
 - **fix-broken-blocks** (on): re-checks finished blocks near you every second and rebuilds any that got broken.

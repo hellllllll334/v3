@@ -181,6 +181,12 @@ public class SkyBuilder extends Module {
         .defaultValue(Travel.Elytra)
         .build());
 
+    private final Setting<Boolean> noHoles = sgTravel.add(new BoolSetting.Builder()
+        .name("baritone-no-drops")
+        .description("While Sky Builder runs, stop Baritone dropping more than 1 block (so it doesn't walk into holes it can't climb out of). Your Baritone setting is put back afterwards.")
+        .defaultValue(true)
+        .build());
+
     private final Setting<Integer> elytraMinDistance = sgTravel.add(new IntSetting.Builder()
         .name("elytra-min-distance")
         .description("Only fly when the trip is at least this many blocks (horizontal). Shorter trips are walked.")
@@ -317,7 +323,8 @@ public class SkyBuilder extends Module {
     private boolean warnedNoRockets, mending, efOurs, keysHeld, efSaved, efPrevFireworks, efPrevAutopilot;
     private ElytraFlightModes efPrevMode;
     private Vec3d lastPos;
-    private int stillTicks, unstuckTries;
+    private int stillTicks, unstuckTries, escapeY = Integer.MIN_VALUE;
+    private Object savedFallHeight;
 
     private record Placement(BlockPos neighbour, Direction face, Vec3d hit) {}
 
@@ -348,6 +355,7 @@ public class SkyBuilder extends Module {
         }
 
         allowBaritoneSnow();
+        if (noHoles.get()) limitBaritoneFalls();
 
         Path path = null;
         BlockMirror mirror = BlockMirror.NONE;
@@ -423,6 +431,7 @@ public class SkyBuilder extends Module {
     public void onDeactivate() {
         efRelease();
         if (mc.player != null) stopPath(); else stopBaritone();
+        restoreBaritoneFalls();
         flight = Flight.NONE; // vanilla gliding takes over, the player keeps control
         schem = null;
         index.clear();
@@ -894,7 +903,9 @@ public class SkyBuilder extends Module {
                     double dd = ex * ex + ey * ey + ez * ez;
                     if (dd > reach * reach || dd < 2) continue;
                     if (!standable(p)) continue;
-                    double fromMe = mc.player.squaredDistanceTo(p.getX() + 0.5, p.getY(), p.getZ() + 0.5);
+                    // Prefer spots about level with the block, not down in a pit next to it
+                    double fromMe = mc.player.squaredDistanceTo(p.getX() + 0.5, p.getY(), p.getZ() + 0.5)
+                        + 6 * Math.abs(dy + 1) + (mc.world.isSkyVisible(p.up()) ? 0 : 20);
                     if (fromMe < bestD) { bestD = fromMe; best = p.toImmutable(); }
                 }
             }
@@ -961,6 +972,30 @@ public class SkyBuilder extends Module {
     }
 
     /** Lets Baritone mine snow in its way even with #allowBreak false (its allowBreakAnyway list). */
+    private Object baritoneSetting(String name) throws Exception {
+        Object settings = Class.forName("baritone.api.BaritoneAPI").getMethod("getSettings").invoke(null);
+        return settings.getClass().getField(name).get(settings);
+    }
+
+    // Baritone's maxFallHeightNoWater: how far it will drop onto solid ground
+    private void limitBaritoneFalls() {
+        try {
+            Object setting = baritoneSetting("maxFallHeightNoWater");
+            java.lang.reflect.Field value = setting.getClass().getField("value");
+            if (savedFallHeight == null) savedFallHeight = value.get(setting);
+            value.set(setting, 1);
+        } catch (Throwable ignored) {}
+    }
+
+    private void restoreBaritoneFalls() {
+        if (savedFallHeight == null) return;
+        try {
+            Object setting = baritoneSetting("maxFallHeightNoWater");
+            setting.getClass().getField("value").set(setting, savedFallHeight);
+        } catch (Throwable ignored) {}
+        savedFallHeight = null;
+    }
+
     @SuppressWarnings("unchecked")
     private void allowBaritoneSnow() {
         try {
@@ -1021,6 +1056,7 @@ public class SkyBuilder extends Module {
             if (unstuckTries >= 4 && canFly()) {
                 info("Stuck walking, flying instead.");
                 startFlight(g);
+                escapeY = mc.player.getBlockY() + 5; // climb out of the hole before heading off
                 unstuckTries = 0;
             } else {
                 pathTo(g);
@@ -1146,7 +1182,9 @@ public class SkyBuilder extends Module {
 
         if (flight == Flight.CRUISE) {
             // Start descending once the target is within a comfortable glide
-            if (horiz < Math.max(10, height * 1.5) || elytraDurability() <= 5 || flyTicks > 20 * 180) {
+            boolean climbing = escapeY != Integer.MIN_VALUE && mc.player.getY() < escapeY;
+            if (!climbing) escapeY = Integer.MIN_VALUE;
+            if (!climbing && (horiz < Math.max(10, height * 1.5) || elytraDurability() <= 5 || flyTicks > 20 * 180)) {
                 flight = Flight.LAND;
                 efRelease();
             } else if (efUsable()) {
