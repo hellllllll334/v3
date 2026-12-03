@@ -340,6 +340,7 @@ public class SkyBuilder extends Module {
     private int efProgressTick;
     private Vec3d lastPos;
     private int pathFails, openSentTick = -100;
+    private boolean trapBlocked;
     private int stillTicks, unstuckTries, escapeY = Integer.MIN_VALUE;
     private Object savedFallHeight, savedParkour;
 
@@ -607,6 +608,8 @@ public class SkyBuilder extends Module {
         if (mc.currentScreen != null) return;
 
         if (tickMend()) return;
+        if (escapeBox()) return;
+        trapBlocked = false;
 
         Vec3d eye = mc.player.getEyePos();
         double r = range.get();
@@ -670,6 +673,16 @@ public class SkyBuilder extends Module {
         if (d > (r - 0.5) * (r - 0.5)) {
             if (walk.get()) pathToBuild(target);
             return;
+        }
+        // That block would box you in from here: go stand somewhere else to place it
+        if (trapBlocked && walk.get()) {
+            BlockPos spot = findStandSpot(target, mc.player.getBlockPos());
+            if (spot != null) {
+                standFor = target;
+                standSpot = spot;
+                pathTo(spot);
+                return;
+            }
         }
         stopPath();
 
@@ -807,6 +820,7 @@ public class SkyBuilder extends Module {
         }
 
         if (!BlockUtils.canPlaceBlock(pos, true, target.getBlock())) return false;
+        if (wouldTrap(pos)) { trapBlocked = true; return false; } // would wall you in: place it from somewhere else
 
         Placement pl = findPlacement(pos, target);
         if (pl == null) {
@@ -919,11 +933,16 @@ public class SkyBuilder extends Module {
     }
 
     private BlockPos findStandSpot(BlockPos target) {
+        return findStandSpot(target, null);
+    }
+
+    /** Somewhere to stand that reaches the block, preferably on top of the layer (block just below your feet). */
+    private BlockPos findStandSpot(BlockPos target, BlockPos notHere) {
         double reach = range.get() - 0.5;
         BlockPos best = null;
         double bestD = Double.MAX_VALUE;
         BlockPos.Mutable p = new BlockPos.Mutable();
-        for (int dy = -4; dy <= 1; dy++) {
+        for (int dy = -3; dy <= 2; dy++) {
             for (int dx = -3; dx <= 3; dx++) {
                 for (int dz = -3; dz <= 3; dz++) {
                     p.set(target.getX() + dx, target.getY() + dy, target.getZ() + dz);
@@ -932,15 +951,73 @@ public class SkyBuilder extends Module {
                     double ez = p.getZ() + 0.5 - (target.getZ() + 0.5);
                     double dd = ex * ex + ey * ey + ez * ez;
                     if (dd > reach * reach || dd < 2) continue;
+                    if (notHere != null && p.equals(notHere)) continue;
                     if (!standable(p)) continue;
-                    // Prefer spots about level with the block, not down in a pit next to it
+                    // Prefer standing one block up, on top of what's built, so the layer goes in below/next to
+                    // your feet and never walls you in; avoid pits and covered spots
                     double fromMe = mc.player.squaredDistanceTo(p.getX() + 0.5, p.getY(), p.getZ() + 0.5)
-                        + 6 * Math.abs(dy + 1) + (mc.world.isSkyVisible(p.up()) ? 0 : 20);
+                        + 6 * Math.abs(dy - 1) + (mc.world.isSkyVisible(p.up()) ? 0 : 20);
                     if (fromMe < bestD) { bestD = fromMe; best = p.toImmutable(); }
                 }
             }
         }
         return best;
+    }
+
+    private boolean free(BlockPos p) {
+        BlockState st = mc.world.getBlockState(p);
+        return st.getCollisionShape(mc.world, p).isEmpty() && st.getFluidState().isEmpty();
+    }
+
+    /** Ways out of where you stand: open sides, or a 1-block step up. 'ignore' counts as filled. */
+    private int exits(BlockPos ignore) {
+        BlockPos feet = mc.player.getBlockPos();
+        int n = 0;
+        for (Direction d : Direction.Type.HORIZONTAL) {
+            BlockPos f = feet.offset(d), h = f.up();
+            boolean fFree = !f.equals(ignore) && free(f), hFree = !h.equals(ignore) && free(h);
+            if (fFree && hFree) { n++; continue; }
+            // Step up onto f: needs room above it and above your head
+            BlockPos h2 = h.up();
+            if (!fFree && hFree && !h2.equals(ignore) && free(h2) && free(feet.up(2))) n++;
+        }
+        return n;
+    }
+
+    /** True if placing at pos (next to your feet or head) would leave you with no way out. */
+    private boolean wouldTrap(BlockPos pos) {
+        BlockPos feet = mc.player.getBlockPos();
+        int dy = pos.getY() - feet.getY();
+        if (dy < 0 || dy > 2) return false;
+        if (Math.abs(pos.getX() - feet.getX()) + Math.abs(pos.getZ() - feet.getZ()) > 1) return false;
+        return exits(pos) == 0;
+    }
+
+    /** Already boxed in (screenshot case): break out toward where we're headed. */
+    private boolean escapeBox() {
+        if (!mc.player.isOnGround() || exits(null) > 0) return false;
+        BlockPos feet = mc.player.getBlockPos();
+        BlockPos toward = standSpot != null ? standSpot : cursor < schem.size ? worldPos(cursor) : feet.north();
+        Direction best = null;
+        double bestD = Double.MAX_VALUE;
+        for (Direction d : Direction.Type.HORIZONTAL) {
+            BlockPos f = feet.offset(d);
+            if (f.equals(chest.get()) || f.up().equals(chest.get())) continue;
+            if (!BlockUtils.canBreak(f) && !free(f)) continue;
+            if (!BlockUtils.canBreak(f.up()) && !free(f.up())) continue;
+            double dd = f.getSquaredDistance(toward);
+            if (dd < bestD) { bestD = dd; best = d; }
+        }
+        if (best == null) return false;
+        if (ticks - lastWarnTick > 100) { warning("Boxed in, breaking out."); lastWarnTick = ticks; }
+        BlockPos out = free(feet.offset(best).up()) ? feet.offset(best) : feet.offset(best).up();
+        if (!brokeThisTick) {
+            FindItemResult tool = InvUtils.findFastestTool(mc.world.getBlockState(out));
+            if (tool.found() && tool.isHotbar()) InvUtils.swap(tool.slot(), false);
+            BlockUtils.breakBlock(out, true);
+            brokeThisTick = true;
+        }
+        return true;
     }
 
     private boolean standable(BlockPos p) {

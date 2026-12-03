@@ -30,6 +30,11 @@ Supported formats: `.litematic`, `.schem` / `.schm` (WorldEdit / Sponge v2 and v
 7. **Elytra:** with **travel-mode = Elytra** (the default), wear an elytra and carry firework rockets. Trips longer than **elytra-min-distance** are flown at **cruise-height** above the build, and shorter ones are walked with Baritone. Each refill also tops up rockets and XP bottles from the shulkers. With **auto-mend** on, it throws XP bottles at its feet to repair a Mending elytra when it gets low.
 8. Turn the module on. The module list shows its progress, for example `1520/8000 building`.
 
+## Not trapping itself
+- While building it stands on top of what's already built and places the layer below/next to its feet.
+- It never places a block next to its feet or head if that would leave it no way out (no open side or 1-block step up); it moves and places that block from somewhere else.
+- If it does end up boxed in, it breaks its way out toward where it's going (the blocks are rebuilt later).
+
 ## Other useful settings
 - **use-everything-first** (on): uses up every block you're carrying before going to the chest; while a lower layer waits for blocks it keeps building the layers above. Turn off to finish each layer completely before moving up.
 - **bottom-up** (on): builds strictly one layer at a time from the bottom. When the layer it's on needs blocks you don't have, it goes to the chest and takes the shulkers holding those blocks (and every block the build uses that's in them), finishes the layer, then moves up. Blocks that can't be placed or aren't in any shulker are skipped so it never stops for good.
