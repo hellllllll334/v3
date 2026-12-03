@@ -8,6 +8,9 @@ import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.pathing.PathManagers;
 import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.modules.Module;
+import meteordevelopment.meteorclient.systems.modules.Modules;
+import meteordevelopment.meteorclient.systems.modules.movement.elytrafly.ElytraFlightModes;
+import meteordevelopment.meteorclient.systems.modules.movement.elytrafly.ElytraFly;
 import meteordevelopment.meteorclient.utils.Utils;
 import meteordevelopment.meteorclient.utils.player.FindItemResult;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
@@ -180,6 +183,13 @@ public class SkyBuilder extends Module {
         .visible(() -> travel.get() == Travel.Elytra)
         .build());
 
+    private final Setting<Boolean> useElytraFly = sgTravel.add(new BoolSetting.Builder()
+        .name("use-elytra-fly")
+        .description("Cruise with Meteor's ElytraFly (Vanilla or Packet mode, uses your ElytraFly settings) and steer it automatically. Takeoff and landing stay safe and automatic.")
+        .defaultValue(true)
+        .visible(() -> travel.get() == Travel.Elytra)
+        .build());
+
     private final Setting<Integer> rocketDelay = sgTravel.add(new IntSetting.Builder()
         .name("rocket-delay")
         .description("Minimum ticks between rockets.")
@@ -288,7 +298,9 @@ public class SkyBuilder extends Module {
     private Flight flight = Flight.NONE;
     private BlockPos flyTarget;
     private int flyTicks, rocketCd, cruiseY, elytraBlockedUntil;
-    private boolean warnedNoRockets, mending;
+    private boolean warnedNoRockets, mending, efOurs, efWarned, keysHeld;
+    private Vec3d lastPos;
+    private int stillTicks, unstuckTries;
 
     private record Placement(BlockPos neighbour, Direction face, Vec3d hit) {}
 
@@ -385,6 +397,7 @@ public class SkyBuilder extends Module {
 
     @Override
     public void onDeactivate() {
+        efRelease();
         if (mc.player != null) stopPath(); else stopBaritone();
         flight = Flight.NONE; // vanilla gliding takes over, the player keeps control
         schem = null;
@@ -452,6 +465,7 @@ public class SkyBuilder extends Module {
 
         // While flying, the elytra controller has full control
         if (tickElytra()) return;
+        tickUnstuck();
 
         stateTicks++;
 
@@ -684,7 +698,8 @@ public class SkyBuilder extends Module {
 
         // Wrong block in the way
         if (!secondSlab && !world.isReplaceable()) {
-            if (breakWrong.get() && !brokeThisTick && BlockUtils.canBreak(pos, world)) {
+            boolean snow = world.getBlock() instanceof SnowBlock || world.getBlock() instanceof PowderSnowBlock;
+            if ((breakWrong.get() || snow) && !brokeThisTick && BlockUtils.canBreak(pos, world)) {
                 FindItemResult tool = InvUtils.findFastestTool(world);
                 if (tool.found() && tool.isHotbar()) InvUtils.swap(tool.slot(), false);
                 BlockUtils.breakBlock(pos, true);
@@ -856,13 +871,14 @@ public class SkyBuilder extends Module {
         if (!passable(p) || !passable(p.up())) return false;
         BlockPos below = p.down();
         BlockState b = mc.world.getBlockState(below);
-        return !b.getCollisionShape(mc.world, below).isEmpty() && b.getFluidState().isEmpty();
+        return !(b.getBlock() instanceof PowderSnowBlock) && !b.getCollisionShape(mc.world, below).isEmpty() && b.getFluidState().isEmpty();
     }
 
     private boolean passable(BlockPos p) {
         int i = index.get(p.asLong());
         if (i >= 0 && !done[i]) return false; // a block still has to go here
         BlockState s = mc.world.getBlockState(p);
+        if (s.getBlock() instanceof PowderSnowBlock) return false; // you sink and get stuck
         return s.getCollisionShape(mc.world, p).isEmpty() && s.getFluidState().isEmpty();
     }
 
@@ -894,6 +910,33 @@ public class SkyBuilder extends Module {
         pathing = true;
         goal = pos;
         lastPathTick = ticks;
+    }
+
+    // Baritone stuck (snow, powder snow, a block edge): jump, then re-path, then try flying
+    private void tickUnstuck() {
+        boolean walking = pathing && PathManagers.get().isPathing();
+        Vec3d pos = new Vec3d(mc.player.getX(), mc.player.getY(), mc.player.getZ());
+        if (!walking || lastPos == null || pos.squaredDistanceTo(lastPos) > 0.04) {
+            if (!walking) unstuckTries = 0;
+            lastPos = pos;
+            stillTicks = 0;
+            return;
+        }
+        if (++stillTicks < 40) return;
+        stillTicks = 0;
+        unstuckTries++;
+        mc.player.jump();
+        if (unstuckTries >= 2 && goal != null) {
+            BlockPos g = goal;
+            stopBaritone();
+            if (unstuckTries >= 4 && canFly()) {
+                info("Stuck walking, flying instead.");
+                startFlight(g);
+                unstuckTries = 0;
+            } else {
+                pathTo(g);
+            }
+        }
     }
 
     private void stopBaritone() {
@@ -956,6 +999,7 @@ public class SkyBuilder extends Module {
 
     /** Runs the flight. Returns true while it has control of the player. */
     private boolean tickElytra() {
+        if (flight != Flight.CRUISE) efRelease();
         if (flight == Flight.NONE) return false;
         flyTicks++;
         if (rocketCd > 0) rocketCd--;
@@ -1009,6 +1053,19 @@ public class SkyBuilder extends Module {
             // Start descending once the target is within a comfortable glide
             if (horiz < Math.max(10, height * 1.5) || elytraDurability() <= 5 || flyTicks > 20 * 180) {
                 flight = Flight.LAND;
+                efRelease();
+            } else if (efUsable()) {
+                // Meteor ElytraFly does the flying; we hold the keys and point it at the target
+                ElytraFly ef = Modules.get().get(ElytraFly.class);
+                if (!ef.isActive()) { ef.toggle(); efOurs = true; }
+                double y = mc.player.getY();
+                mc.player.setYaw(yaw);
+                mc.player.setPitch(0);
+                mc.options.forwardKey.setPressed(true);
+                mc.options.jumpKey.setPressed(y < cruiseY - 2);
+                mc.options.sneakKey.setPressed(y > cruiseY + 4);
+                keysHeld = true;
+                return true;
             } else {
                 double y = mc.player.getY();
                 float pitch;
@@ -1036,7 +1093,36 @@ public class SkyBuilder extends Module {
         return true;
     }
 
+    private boolean efUsable() {
+        if (!useElytraFly.get()) return false;
+        ElytraFly ef = Modules.get().get(ElytraFly.class);
+        if (ef == null) return false;
+        ElytraFlightModes m = ef.flightMode.get();
+        if (m == ElytraFlightModes.Vanilla || m == ElytraFlightModes.Packet) return true;
+        if (!efWarned) {
+            warning("ElytraFly is in %s mode; set it to Vanilla or Packet to let Sky Builder steer it. Using rockets instead.", m);
+            efWarned = true;
+        }
+        return false;
+    }
+
+    /** Lets go of the movement keys and turns ElytraFly back off if we turned it on. */
+    private void efRelease() {
+        if (keysHeld) {
+            mc.options.forwardKey.setPressed(false);
+            mc.options.jumpKey.setPressed(false);
+            mc.options.sneakKey.setPressed(false);
+            keysHeld = false;
+        }
+        if (efOurs) {
+            ElytraFly ef = Modules.get().get(ElytraFly.class);
+            if (ef != null && ef.isActive()) ef.toggle();
+            efOurs = false;
+        }
+    }
+
     private void endFlight(boolean blockElytra) {
+        efRelease();
         flight = Flight.NONE;
         flyTarget = null;
         if (blockElytra) elytraBlockedUntil = ticks + 20 * 30;
