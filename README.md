@@ -25,7 +25,7 @@ Supported formats: `.litematic`, `.schem` / `.schm` (WorldEdit / Sponge v2 and v
 2. Either load the schematic in Litematica and place it where you want it (**use-litematica-placement** is on by default), or set **schematic** to your file name (for example `christmas.schem`, or just `christmas`) and set **origin** / turn on **origin-at-player**.
 3. On start it scans the area and counts blocks that are already built, so it carries on where you left off.
 4. Set **supply-chest** to the chest holding your shulkers, or just look at the chest (or a barrel / ender chest) when you turn the module on and it's set for you.
-5. If you use Baritone, type `#allowBreak false` and `#allowPlace false` in chat once, so Baritone doesn't dig or bridge through your build.
+5. If you use Baritone, type `#allowBreak false` and `#allowPlace false` in chat once, so Baritone doesn't dig or bridge through your build. Sky Builder still lets Baritone break snow and powder snow (it adds them to Baritone's `allowBreakAnyway` list).
 6. Turn on Meteor's **AutoEat** so it eats apples while it builds.
 7. **Elytra:** with **travel-mode = Elytra** (the default), wear an elytra and carry firework rockets. Trips longer than **elytra-min-distance** are flown at **cruise-height** above the build, and shorter ones are walked with Baritone. Each refill also tops up rockets and XP bottles from the shulkers. With **auto-mend** on, it throws XP bottles at its feet to repair a Mending elytra when it gets low.
 8. Turn the module on. The module list shows its progress, for example `1520/8000 building`.

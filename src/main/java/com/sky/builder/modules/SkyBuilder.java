@@ -330,6 +330,8 @@ public class SkyBuilder extends Module {
             warning("No supply chest set. It will build with what you carry. Look at your chest and re-enable to set it.");
         }
 
+        allowBaritoneSnow();
+
         Path path = null;
         BlockMirror mirror = BlockMirror.NONE;
         BlockRotation rotation = BlockRotation.NONE;
@@ -912,7 +914,46 @@ public class SkyBuilder extends Module {
         lastPathTick = ticks;
     }
 
-    // Baritone stuck (snow, powder snow, a block edge): jump, then re-path, then try flying
+    /** Lets Baritone mine snow in its way even with #allowBreak false (its allowBreakAnyway list). */
+    @SuppressWarnings("unchecked")
+    private void allowBaritoneSnow() {
+        try {
+            Object settings = Class.forName("baritone.api.BaritoneAPI").getMethod("getSettings").invoke(null);
+            Object setting = settings.getClass().getField("allowBreakAnyway").get(settings);
+            java.lang.reflect.Field value = setting.getClass().getField("value");
+            List<Block> list = new ArrayList<>((List<Block>) value.get(setting));
+            boolean changed = false;
+            for (Block b : new Block[]{Blocks.SNOW, Blocks.POWDER_SNOW}) {
+                if (!list.contains(b)) { list.add(b); changed = true; }
+            }
+            if (changed) value.set(setting, list);
+        } catch (Throwable ignored) {
+            // Baritone not installed or a different version: the snow clearing below still works
+        }
+    }
+
+    /** Breaks one snow layer / powder snow block around your feet and head, toward where you're walking. */
+    private boolean clearSnowNearby() {
+        BlockPos me = mc.player.getBlockPos();
+        BlockPos best = null;
+        double bestD = Double.MAX_VALUE;
+        for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) for (int dy = 0; dy <= 1; dy++) {
+            BlockPos p = me.add(dx, dy, dz);
+            Block b = mc.world.getBlockState(p).getBlock();
+            if (!(b instanceof SnowBlock) && !(b instanceof PowderSnowBlock)) continue;
+            int i = index.get(p.asLong());
+            if (i >= 0 && done[i]) continue; // part of the build (a snow layer you wanted)
+            double d = goal != null ? p.getSquaredDistance(goal) : 0;
+            if (d < bestD) { bestD = d; best = p; }
+        }
+        if (best == null) return false;
+        FindItemResult shovel = InvUtils.findFastestTool(mc.world.getBlockState(best));
+        if (shovel.found() && shovel.isHotbar()) InvUtils.swap(shovel.slot(), false);
+        BlockUtils.breakBlock(best, true);
+        return true;
+    }
+
+    // Baritone stuck (snow, powder snow, a block edge): clear snow, jump, then re-path, then try flying
     private void tickUnstuck() {
         boolean walking = pathing && PathManagers.get().isPathing();
         Vec3d pos = new Vec3d(mc.player.getX(), mc.player.getY(), mc.player.getZ());
@@ -922,7 +963,9 @@ public class SkyBuilder extends Module {
             stillTicks = 0;
             return;
         }
-        if (++stillTicks < 40) return;
+        ++stillTicks;
+        if (stillTicks >= 10 && !brokeThisTick && clearSnowNearby()) { brokeThisTick = true; return; }
+        if (stillTicks < 40) return;
         stillTicks = 0;
         unstuckTries++;
         mc.player.jump();
