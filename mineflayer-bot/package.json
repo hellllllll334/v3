@@ -1,0 +1,13 @@
+{
+  "name": "sky-builder-mineflayer",
+  "version": "1.0.0",
+  "description": "Mineflayer bot that builds a schematic on 6b6t, hovering with an elytra and refilling from shulkers in a chest",
+  "main": "src/bot.js",
+  "scripts": { "start": "node src/bot.js" },
+  "dependencies": {
+    "mineflayer": "^4.39.0",
+    "prismarine-nbt": "^2.10.0",
+    "vec3": "^0.1.10"
+  },
+  "engines": { "node": ">=18" }
+}

@@ -1,0 +1,37 @@
+{
+  "host": "6b6t.org",
+  "port": 25565,
+  "version": "1.21.11",
+  "username": "",
+  "password": "",
+  "portalWalks": 2,
+  "portalWalkSeconds": 12,
+
+  "schematic": "schematics/emberglen_6b6t.schem",
+  "origin": { "x": -18174700, "y": 85, "z": 26407100 },
+  "rotation": 0,
+  "mirror": "none",
+
+  "supplyChest": { "x": -18174478, "y": 102, "z": 26407310 },
+  "maxDistance": 1000,
+  "startAtChest": true,
+
+  "reach": 4.5,
+  "placeDelayMs": 80,
+  "airPlace": false,
+  "strictStates": false,
+
+  "hoverSpeed": 0.8,
+  "hoverVerticalSpeed": 0.5,
+
+  "keepFreeSlots": 2,
+  "xpReserve": 64,
+  "foodReserve": 16,
+  "spareElytras": 1,
+  "eatBelow": 14,
+  "mendBelow": 120,
+  "mendTo": 400,
+
+  "reconnectSeconds": 20,
+  "openVerifyLinkInBrowser": true
+}

@@ -1,0 +1,521 @@
+// The building logic: bottom-up, uses everything it carries, refills from shulkers in a chest.
+const { Vec3 } = require('vec3')
+const { sleep } = require('./hover')
+
+const CLICKABLE = /chest|barrel|shulker_box|crafting_table|furnace|smoker|anvil|loom|cartography|grindstone|stonecutter|smithing|enchanting|brewing|hopper|dispenser|dropper|door|trapdoor|fence_gate|button|lever|bed$|note_block|repeater|comparator|daylight|bell|lectern|beacon|jukebox|sign|cake|crafter|decorated_pot|chiseled_bookshelf|composter|respawn_anchor/
+const FACE_SAME_AS_PLAYER = /stairs|door|fence_gate|_bed$/
+const DIRS = [new Vec3(0, -1, 0), new Vec3(0, 1, 0), new Vec3(0, 0, -1), new Vec3(0, 0, 1), new Vec3(-1, 0, 0), new Vec3(1, 0, 0)]
+
+// Notchian yaw (degrees) you need to look toward a horizontal direction
+const LOOK_YAW = { south: 0, west: 90, north: 180, east: -90 }
+const OPPOSITE = { north: 'south', south: 'north', east: 'west', west: 'east' }
+
+const key = (x, y, z) => `${x},${y},${z}`
+
+class Builder {
+  constructor (schem, cfg, log) {
+    this.cfg = cfg
+    this.log = log
+    this.schem = schem
+    this.base = new Vec3(cfg.origin.x, cfg.origin.y, cfg.origin.z)
+    this.blocks = schem.blocks
+    this.done = new Uint8Array(this.blocks.length)
+    this.skipUntil = new Float64Array(this.blocks.length)
+    this.index = new Map()
+    this.buildItems = new Set()
+    for (let i = 0; i < this.blocks.length; i++) {
+      const b = this.blocks[i]
+      this.index.set(key(this.base.x + b.x, this.base.y + b.y, this.base.z + b.z), i)
+      this.buildItems.add(b.item)
+    }
+    this.placed = 0
+    this.firstUndone = 0
+    this.running = false
+    this.chestTried = new Set()
+    this.idlePasses = 0
+  }
+
+  attach (bot, hover) {
+    this.bot = bot
+    this.hover = hover
+  }
+
+  worldPos (i) {
+    const b = this.blocks[i]
+    return new Vec3(this.base.x + b.x, this.base.y + b.y, this.base.z + b.z)
+  }
+
+  matches (block, b) {
+    if (!block || block.name !== b.name) return false
+    if (this.cfg.strictStates) {
+      const p = block.getProperties()
+      for (const k of Object.keys(b.props)) if (String(p[k]) !== b.props[k]) return false
+      return true
+    }
+    if (b.name.endsWith('_slab') && b.props.type) return String(block.getProperties().type) === b.props.type
+    return true
+  }
+
+  markDone (i) {
+    if (!this.done[i]) { this.done[i] = 1; this.placed++ }
+  }
+
+  status () {
+    const pct = (100 * this.placed / Math.max(1, this.blocks.length)).toFixed(1)
+    return `${this.placed}/${this.blocks.length} blocks (${pct}%)`
+  }
+
+  // ------------------------------------------------------------ scan
+  async scan () {
+    const bot = this.bot
+    let n = 0
+    for (let i = 0; i < this.blocks.length; i++) {
+      if (this.done[i]) continue
+      const block = bot.blockAt(this.worldPos(i))
+      if (block && this.matches(block, this.blocks[i])) this.markDone(i)
+      if (++n % 20000 === 0) await sleep(1) // stay responsive on huge builds
+    }
+    this.log(`Scan: ${this.status()} already built.`)
+  }
+
+  // ------------------------------------------------------------ inventory helpers
+  count (name) {
+    let c = 0
+    for (const it of this.bot.inventory.items()) if (it.name === name) c += it.count
+    return c
+  }
+
+  freeSlots () { return this.bot.inventory.emptySlotCount() }
+
+  hasSupport (pos) {
+    for (const d of DIRS) {
+      const b = this.bot.blockAt(pos.plus(d))
+      if (b && b.boundingBox === 'block' && !CLICKABLE.test(b.name)) return true
+    }
+    return false
+  }
+
+  /** Neighbour to click so the block comes out right (top slabs, upside-down stairs, log axis). */
+  findReference (pos, b) {
+    const eye = this.bot.entity.position.offset(0, this.bot.entity.eyeHeight, 0)
+    const axis = b.props.axis
+    let half = null
+    if (b.name.endsWith('_slab')) half = b.props.type === 'top' ? 'top' : b.props.type === 'bottom' ? 'bottom' : null
+    else if (b.props.half && !b.name.endsWith('trapdoor') && b.name.endsWith('stairs')) half = b.props.half
+
+    const pick = (useAxis) => {
+      let best = null; let bestScore = -Infinity
+      for (const d of DIRS) {
+        if (useAxis && axis && ((d.x !== 0 && axis !== 'x') || (d.y !== 0 && axis !== 'y') || (d.z !== 0 && axis !== 'z'))) continue
+        if (half === 'top' && d.y === -1) continue // top of the block below = bottom half
+        if (half === 'bottom' && d.y === 1) continue // bottom of the block above = top half
+        const refPos = pos.plus(d)
+        const ref = this.bot.blockAt(refPos)
+        if (!ref || ref.boundingBox !== 'block' || CLICKABLE.test(ref.name)) continue
+        const face = d.scaled(-1) // from the reference block toward pos
+        const hit = refPos.offset(0.5 + face.x * 0.5, 0.5 + face.y * 0.5, 0.5 + face.z * 0.5)
+        const dist = eye.distanceTo(hit)
+        if (dist > this.cfg.reach) continue
+        const toEye = eye.minus(hit)
+        const visible = toEye.x * face.x + toEye.y * face.y + toEye.z * face.z > 0
+        const score = (visible ? 1000 : 0) - dist
+        if (score > bestScore) { bestScore = score; best = { ref, face, half: d.y === 0 ? half : null } }
+      }
+      return best
+    }
+    return pick(true) || (axis ? pick(false) : null)
+  }
+
+  async equipItem (name) {
+    const held = this.bot.heldItem
+    if (held && held.name === name) return true
+    const it = this.bot.inventory.items().find(i => i.name === name)
+    if (!it) return false
+    await this.bot.equip(it, 'hand')
+    return true
+  }
+
+  async placeAt (i) {
+    const bot = this.bot
+    const b = this.blocks[i]
+    const pos = this.worldPos(i)
+    const cur = bot.blockAt(pos)
+    if (!cur) return false
+    if (this.matches(cur, b)) { this.markDone(i); return true }
+    let r
+    if (b.props.type === 'double' && cur.name === b.name) {
+      // Second half of a double slab: click the slab that's already there
+      const top = String(cur.getProperties().type) === 'top'
+      r = { ref: cur, face: new Vec3(0, top ? -1 : 1, 0), half: null }
+    } else {
+      if (cur.boundingBox === 'block') return false // something in the way
+      r = this.findReference(pos, b)
+    }
+    if (!r) return false
+    if (!await this.equipItem(b.item)) return false
+
+    const opts = { half: r.half || undefined, swingArm: 'right' }
+    if (b.props.facing && LOOK_YAW[b.props.facing] !== undefined) {
+      // Face the block the right way: look in the direction the block needs, then click
+      const lookDir = FACE_SAME_AS_PLAYER.test(b.name) ? b.props.facing : OPPOSITE[b.props.facing]
+      const yaw = (180 - LOOK_YAW[lookDir]) * Math.PI / 180
+      await bot.look(yaw, 0, true)
+      await bot.waitForTicks(1)
+      opts.forceLook = 'ignore'
+    } else {
+      opts.forceLook = true
+    }
+    try {
+      await Promise.race([
+        bot._placeBlockWithOptions(r.ref, r.face, opts),
+        sleep(3000).then(() => { throw new Error('timeout') })
+      ])
+    } catch (e) {
+      // fall through and check the world
+    }
+    const after = bot.blockAt(pos)
+    if (after && this.matches(after, b)) { this.markDone(i); return true }
+    return false
+  }
+
+  // ------------------------------------------------------------ choosing work
+  /**
+   * Next block to go to: lowest unfinished block we have the item for and that has something
+   * next to it. Also collects which items ran out.
+   */
+  pickTarget () {
+    const bot = this.bot
+    const now = Date.now()
+    const have = new Map()
+    const missing = new Set()
+    let firstUndone = -1
+    for (let i = this.firstUndone; i < this.blocks.length; i++) {
+      if (this.done[i]) continue
+      if (firstUndone < 0) firstUndone = i
+      if (this.skipUntil[i] > now) continue
+      const b = this.blocks[i]
+      let c = have.get(b.item)
+      if (c === undefined) { c = this.count(b.item); have.set(b.item, c) }
+      if (c <= 0) { missing.add(b.item); continue }
+      const pos = this.worldPos(i)
+      const block = bot.blockAt(pos)
+      if (!block) return { i, unloaded: true, missing, firstUndone } // fly there so it loads
+      if (this.matches(block, b)) { this.markDone(i); continue }
+      if (!this.cfg.airPlace && !this.hasSupport(pos)) continue
+      return { i, missing, firstUndone }
+    }
+    this.firstUndone = firstUndone < 0 ? this.blocks.length : firstUndone
+    return { i: -1, missing, firstUndone }
+  }
+
+  /** Place every unfinished block in reach that we have items for, bottom-up. */
+  async placeAround () {
+    const bot = this.bot
+    const eye = bot.entity.position.offset(0, bot.entity.eyeHeight, 0)
+    const r = Math.ceil(this.cfg.reach)
+    const list = []
+    for (let dy = -r - 1; dy <= r; dy++) {
+      for (let dx = -r; dx <= r; dx++) {
+        for (let dz = -r; dz <= r; dz++) {
+          const x = Math.floor(eye.x) + dx; const y = Math.floor(eye.y) + dy; const z = Math.floor(eye.z) + dz
+          const i = this.index.get(key(x, y, z))
+          if (i === undefined || this.done[i] || this.skipUntil[i] > Date.now()) continue
+          const d = eye.distanceTo(new Vec3(x + 0.5, y + 0.5, z + 0.5))
+          if (d > this.cfg.reach) continue
+          list.push([i, d])
+        }
+      }
+    }
+    list.sort((a, b) => this.blocks[a[0]].y - this.blocks[b[0]].y || a[1] - b[1])
+    let n = 0
+    // A few rounds: blocks get support from the ones just placed
+    for (let round = 0; round < 3; round++) {
+      let progress = false
+      for (const [i] of list) {
+        if (!this.running) return n
+        if (this.done[i]) continue
+        const b = this.blocks[i]
+        if (this.count(b.item) <= 0) continue
+        const pos = this.worldPos(i)
+        if (!this.cfg.airPlace && !this.hasSupport(pos)) continue
+        if (await this.placeAt(i)) {
+          n++; progress = true
+          if (this.cfg.placeDelayMs > 0) await sleep(this.cfg.placeDelayMs)
+        } else {
+          this.skipUntil[i] = Date.now() + 15000 // try again later
+        }
+      }
+      if (!progress) break
+    }
+    return n
+  }
+
+  hoverPointFor (pos) {
+    // A couple of blocks above the block, raised if that's inside something
+    let p = pos.offset(0.5, 2, 0.5)
+    for (let k = 0; k < 6; k++) {
+      const b = this.bot.blockAt(p.floored())
+      const b2 = this.bot.blockAt(p.floored().offset(0, 1, 0))
+      if ((!b || b.boundingBox !== 'block') && (!b2 || b2.boundingBox !== 'block')) break
+      p = p.offset(0, 1, 0)
+    }
+    return p
+  }
+
+  // ------------------------------------------------------------ upkeep: food, elytra
+  elytraLeft () {
+    const it = this.bot.inventory.slots[this.bot.getEquipmentDestSlot('torso')]
+    if (!it || it.name !== 'elytra') return 0
+    return (it.maxDurability || 432) - (it.durabilityUsed || 0)
+  }
+
+  async upkeep () {
+    const bot = this.bot
+    // Eat
+    if (bot.food < this.cfg.eatBelow) {
+      const food = bot.inventory.items().find(i => /apple|bread|steak|porkchop|carrot|potato|mutton|chicken|cod|salmon|cookie|melon_slice|beef|rabbit|stew/.test(i.name) && !i.name.includes('golden_apple'))
+        || bot.inventory.items().find(i => i.name === 'golden_apple')
+      if (food) {
+        try { await bot.equip(food, 'hand'); await bot.consume() } catch (e) {}
+      }
+    }
+    // Elytra: mend with XP bottles, or swap to a spare
+    const left = this.elytraLeft()
+    if (left > 0 && left < this.cfg.mendBelow && this.count('experience_bottle') > 0) {
+      this.log(`Elytra at ${left} durability, mending with XP bottles...`)
+      this.hover.hold()
+      while (this.elytraLeft() < this.cfg.mendTo && this.count('experience_bottle') > 0 && this.running) {
+        if (!await this.equipItem('experience_bottle')) break
+        await bot.look(bot.entity.yaw, -Math.PI / 2, true)
+        bot.activateItem()
+        await bot.waitForTicks(3)
+      }
+    }
+    if (this.elytraLeft() < 15) {
+      const spare = bot.inventory.items()
+        .filter(i => i.name === 'elytra' && (i.maxDurability || 432) - (i.durabilityUsed || 0) > 30)
+        .sort((a, b) => (a.durabilityUsed || 0) - (b.durabilityUsed || 0))[0]
+      if (spare) {
+        this.log('Swapping to a spare elytra.')
+        await bot.equip(spare, 'torso')
+      } else if (this.elytraLeft() < 8) {
+        throw new Error('elytra is about to break and there are no XP bottles or spare elytras')
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ refill
+  chestPos () { return new Vec3(this.cfg.supplyChest.x, this.cfg.supplyChest.y, this.cfg.supplyChest.z) }
+
+  wanted (name, needMap) {
+    if (this.buildItems.has(name)) return true
+    const n = needMap.get(name)
+    return n !== undefined && n > 0
+  }
+
+  extrasNeeded () {
+    const m = new Map()
+    m.set('experience_bottle', this.cfg.xpReserve - this.count('experience_bottle'))
+    const food = this.bot.inventory.items().filter(i => /apple|bread|steak|porkchop|carrot|potato|mutton|chicken|cod|salmon|cookie|beef/.test(i.name)).reduce((a, i) => a + i.count, 0)
+    m.set('apple', this.cfg.foodReserve - food)
+    m.set('golden_apple', this.cfg.foodReserve - food)
+    m.set('bread', this.cfg.foodReserve - food)
+    m.set('cooked_beef', this.cfg.foodReserve - food)
+    m.set('elytra', this.cfg.spareElytras + 1 - this.count('elytra') - (this.elytraLeft() > 0 ? 1 : 0))
+    return m
+  }
+
+  async openChest () {
+    const chest = this.bot.blockAt(this.chestPos())
+    if (!chest) throw new Error('supply chest is not loaded')
+    if (!/chest|barrel/.test(chest.name)) throw new Error(`supplyChest ${this.chestPos()} is ${chest.name}, not a chest`)
+    return this.bot.openContainer(chest)
+  }
+
+  // Shift-click shulkers from the bot's inventory part of the window into the chest
+  async depositShulkers (win) {
+    for (let slot = win.inventoryStart; slot < win.inventoryEnd; slot++) {
+      const it = win.slots[slot]
+      if (!it || !it.name.endsWith('shulker_box')) continue
+      if (win.firstEmptyContainerSlot() === null) { this.log('Supply chest is full, keeping the shulker.'); return }
+      await this.bot.clickWindow(slot, 0, 1)
+      await sleep(150)
+    }
+  }
+
+  findBoxSpot () {
+    const bot = this.bot
+    const c = this.chestPos()
+    const eye = bot.entity.position.offset(0, bot.entity.eyeHeight, 0)
+    let best = null; let bestD = Infinity
+    for (let dx = -3; dx <= 3; dx++) {
+      for (let dz = -3; dz <= 3; dz++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          const p = c.offset(dx, dy, dz)
+          if (p.equals(c) || this.index.has(key(p.x, p.y, p.z)) || this.index.has(key(p.x, p.y + 1, p.z))) continue
+          const here = bot.blockAt(p); const up = bot.blockAt(p.offset(0, 1, 0)); const down = bot.blockAt(p.offset(0, -1, 0))
+          if (!here || !up || !down) continue
+          if (here.name !== 'air' || up.name !== 'air' || down.boundingBox !== 'block' || CLICKABLE.test(down.name)) continue
+          // not where the bot itself is
+          if (bot.entity.position.floored().equals(p) || bot.entity.position.floored().equals(p.offset(0, 1, 0))) continue
+          const d = eye.distanceTo(p.offset(0.5, 0, 0.5))
+          if (d < 4.2 && d < bestD) { bestD = d; best = p }
+        }
+      }
+    }
+    return best
+  }
+
+  async refill () {
+    const bot = this.bot
+    const c = this.chestPos()
+    if (c.x === 0 && c.y === 0 && c.z === 0) throw new Error('supplyChest is not set in config.json')
+    this.log('Going to the supply chest...')
+    await this.hover.flyTo(c.offset(0.5, 1.6, 0.5), 1.0)
+    this.hover.hold()
+
+    const extras = this.extrasNeeded()
+    let win = await this.openChest()
+    await this.depositShulkers(win)
+
+    // Loose items first (blocks, XP, food, elytras lying in the chest)
+    let took = 0
+    for (const it of win.containerItems()) {
+      if (bot.inventory.emptySlotCount() <= this.cfg.keepFreeSlots) break
+      if (it.name.endsWith('shulker_box')) continue
+      if (this.wanted(it.name, extras)) {
+        await bot.clickWindow(it.slot, 0, 1)
+        took += it.count
+        await sleep(150)
+      }
+    }
+
+    // Then the first shulker we haven't tried yet
+    const box = win.containerItems().find(it => it.name.endsWith('shulker_box') && !this.chestTried.has(it.slot))
+    if (!box) {
+      win.close()
+      if (took > 0) return
+      this.chestTried.clear()
+      throw new Error('the supply chest has nothing left that the build uses')
+    }
+    const boxSlot = box.slot
+    if (bot.inventory.emptySlotCount() < 2) { win.close(); throw new Error('inventory is full') }
+    await bot.clickWindow(boxSlot, 0, 1)
+    await sleep(300)
+    win.close()
+
+    // Put the box down next to the chest
+    const spot = this.findBoxSpot()
+    if (!spot) throw new Error('no free spot next to the chest for a shulker (needs a solid floor and 2 air above)')
+    const boxItem = bot.inventory.items().find(i => i.name.endsWith('shulker_box'))
+    if (!boxItem) throw new Error('taking the shulker from the chest failed')
+    await bot.equip(boxItem, 'hand')
+    const floor = bot.blockAt(spot.offset(0, -1, 0))
+    try { await bot._placeBlockWithOptions(floor, new Vec3(0, 1, 0), { forceLook: true, swingArm: 'right' }) } catch (e) {}
+    await sleep(300)
+    const placedBox = bot.blockAt(spot)
+    if (!placedBox || !placedBox.name.endsWith('shulker_box')) throw new Error(`couldn't place the shulker at ${spot}`)
+
+    // Unpack everything the build uses (plus XP / food / elytras we're short of)
+    const shulkerWin = await bot.openContainer(placedBox)
+    let fromBox = 0
+    for (const it of shulkerWin.containerItems()) {
+      if (bot.inventory.emptySlotCount() <= this.cfg.keepFreeSlots) break
+      if (this.wanted(it.name, extras)) {
+        await bot.clickWindow(it.slot, 0, 1)
+        fromBox += it.count
+        await sleep(120)
+      }
+    }
+    shulkerWin.close()
+    took += fromBox
+    if (fromBox === 0) this.chestTried.add(boxSlot)
+    this.log(`Took ${fromBox} items from the shulker.`)
+
+    // Break it and pick it back up
+    const before = this.count(placedBox.name)
+    const pick = bot.inventory.items().find(i => i.name.endsWith('_pickaxe'))
+    if (pick) await bot.equip(pick, 'hand')
+    await bot.dig(bot.blockAt(spot), true)
+    const start = Date.now()
+    while (this.count(placedBox.name) <= before && Date.now() - start < 10000) {
+      const drop = Object.values(bot.entities).find(e => e.name === 'item' && e.position.distanceTo(spot) < 6)
+      if (drop) await this.hover.flyTo(drop.position.offset(0, 0.3, 0), 0.6).catch(() => {})
+      await sleep(100)
+    }
+    if (this.count(placedBox.name) <= before) this.log('Warning: could not pick the shulker back up.')
+
+    // Put it back
+    await this.hover.flyTo(c.offset(0.5, 1.6, 0.5), 1.0)
+    this.hover.hold()
+    win = await this.openChest()
+    await this.depositShulkers(win)
+    win.close()
+    if (took === 0 && this.chestTried.size > 50) throw new Error('none of the shulkers have anything the build uses')
+  }
+
+  // ------------------------------------------------------------ main loop
+  async run () {
+    this.running = true
+    const bot = this.bot
+    const far = bot.entity.position.distanceTo(this.base)
+    if (far > this.cfg.maxDistance) {
+      throw new Error(`the build origin ${this.base} is ${Math.round(far)} blocks away (maxDistance ${this.cfg.maxDistance}). Check origin in config.json`)
+    }
+    await this.scan()
+    await this.hover.takeoff()
+    if (this.cfg.startAtChest) {
+      try { await this.refill() } catch (e) { this.log(`Refill: ${e.message}`) }
+    }
+
+    let lastReport = 0
+    while (this.running) {
+      await this.upkeep()
+      if (Date.now() - lastReport > 30000) { this.log(this.status()); lastReport = Date.now() }
+
+      const t = this.pickTarget()
+      if (t.i < 0) {
+        if (t.firstUndone < 0) {
+          this.log(`Build finished! ${this.status()}`)
+          await this.hover.land()
+          this.running = false
+          return
+        }
+        if (t.missing.size > 0) {
+          this.log(`Out of: ${[...t.missing].slice(0, 6).join(', ')}${t.missing.size > 6 ? '...' : ''}`)
+          try { await this.refill(); this.idlePasses = 0 } catch (e) {
+            this.log(`Refill problem: ${e.message}. Trying again in 60s.`)
+            this.hover.hold()
+            await sleep(60000)
+          }
+          continue
+        }
+        // Everything left is waiting (nothing to place against / just failed): retry soon
+        if (++this.idlePasses % 10 === 1) this.log('Waiting: the blocks left have nothing next to them yet (turn on airPlace if the build floats).')
+        this.skipUntil.fill(0)
+        await sleep(3000)
+        continue
+      }
+      this.idlePasses = 0
+
+      const pos = this.worldPos(t.i)
+      try {
+        await this.hover.flyTo(this.hoverPointFor(pos), 1.2)
+      } catch (e) {
+        this.log(`Flying: ${e.message}`)
+        this.skipUntil[t.i] = Date.now() + 60000
+        continue
+      }
+      this.hover.hold()
+      if (t.unloaded) continue // it's loaded now; pick again
+      const n = await this.placeAround()
+      if (n === 0) this.skipUntil[t.i] = Date.now() + 15000
+    }
+  }
+
+  stop () {
+    this.running = false
+  }
+}
+
+module.exports = { Builder }
