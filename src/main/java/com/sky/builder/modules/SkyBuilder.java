@@ -322,6 +322,10 @@ public class SkyBuilder extends Module {
     private int flyTicks, rocketCd, cruiseY, elytraBlockedUntil;
     private boolean warnedNoRockets, mending, efOurs, keysHeld, efSaved, efPrevFireworks, efPrevAutopilot;
     private ElytraFlightModes efPrevMode;
+    private Boolean efUserOn;          // was ElytraFly on before this flight (put back afterwards)
+    private boolean efBroken;          // ElytraFly isn't getting anywhere on this server: glide instead
+    private double efBestHoriz, efBestY;
+    private int efProgressTick;
     private Vec3d lastPos;
     private int stillTicks, unstuckTries, escapeY = Integer.MIN_VALUE;
     private Object savedFallHeight;
@@ -430,6 +434,7 @@ public class SkyBuilder extends Module {
     @Override
     public void onDeactivate() {
         efRelease();
+        efRestoreUser();
         if (mc.player != null) stopPath(); else stopBaritone();
         restoreBaritoneFalls();
         flight = Flight.NONE; // vanilla gliding takes over, the player keeps control
@@ -456,6 +461,7 @@ public class SkyBuilder extends Module {
         flyTarget = null;
         elytraBlockedUntil = 0;
         warnedNoRockets = mending = false;
+        efBroken = false;
     }
 
     private void setup(Schematic s) {
@@ -472,14 +478,6 @@ public class SkyBuilder extends Module {
         maxSchematicY = maxY;
         buildItems.clear();
         buildItems.addAll(Arrays.asList(s.item));
-        double far = Math.sqrt(mc.player.getBlockPos().getSquaredDistance(base));
-        if (far > maxDistance.get()) {
-            error("The build is at %s, %d blocks away (max-distance is %d). Wrong origin? Check the Litematica placement or the origin setting.",
-                base.toShortString(), (int) far, maxDistance.get());
-            schem = null;
-            toggle();
-            return;
-        }
         info("Loaded %s: %d blocks at %s. Scanning what's already built...", s.name, s.size, base.toShortString());
         setState(State.SCANNING);
     }
@@ -574,6 +572,13 @@ public class SkyBuilder extends Module {
             if (matches(mc.world.getBlockState(mpos), schem.state[i])) markDone(i);
         }
         if (scanIdx >= schem.size) {
+            double far = Math.sqrt(mc.player.getBlockPos().getSquaredDistance(base));
+            if (far > maxDistance.get()) {
+                error("The build is at %s, %d blocks away (max-distance is %d). Wrong origin? Check the Litematica placement or the origin setting.",
+                    base.toShortString(), (int) far, maxDistance.get());
+                toggle();
+                return;
+            }
             info("Scan done: %d/%d blocks already built.", placed, schem.size);
             setState(State.BUILDING);
             if (chestFirst.get() && placed < schem.size && !chest.get().equals(BlockPos.ORIGIN)) {
@@ -695,7 +700,7 @@ public class SkyBuilder extends Module {
         // Checks a capped number of blocks per tick so huge builds stay smooth
         int checks = 0;
         while (cursor < schem.size) {
-            if (checks++ >= 1024) return WAIT;
+            if (checks++ >= 4096) return WAIT;
             int c = cursor;
             if (done[c] || retryAt[c] == SKIP) { cursor++; continue; }
             BlockPos p = worldPos(c);
@@ -1113,6 +1118,13 @@ public class SkyBuilder extends Module {
     }
 
     private void startFlight(BlockPos target) {
+        // ElytraFly left on makes you hover; it's only switched on for the cruise
+        ElytraFly ef = Modules.get().get(ElytraFly.class);
+        if (ef != null && efUserOn == null) efUserOn = ef.isActive();
+        efRelease();
+        efBestHoriz = Double.MAX_VALUE;
+        efBestY = -Double.MAX_VALUE;
+        efProgressTick = ticks;
         flyTarget = target;
         flight = Flight.TAKEOFF;
         flyTicks = 0;
@@ -1124,8 +1136,8 @@ public class SkyBuilder extends Module {
 
     /** Runs the flight. Returns true while it has control of the player. */
     private boolean tickElytra() {
-        if (flight != Flight.CRUISE) efRelease();
         if (flight == Flight.NONE) return false;
+        if (flight != Flight.CRUISE) efRelease(); // takeoff and landing are plain elytra
         flyTicks++;
         if (rocketCd > 0) rocketCd--;
 
@@ -1184,13 +1196,26 @@ public class SkyBuilder extends Module {
             // Start descending once the target is within a comfortable glide
             boolean climbing = escapeY != Integer.MIN_VALUE && mc.player.getY() < escapeY;
             if (!climbing) escapeY = Integer.MIN_VALUE;
-            if (!climbing && (horiz < Math.max(10, height * 1.5) || elytraDurability() <= 5 || flyTicks > 20 * 180)) {
+            boolean ef = efUsable();
+            double landAt = ef ? 3 : Math.max(10, height * 1.5); // ElytraFly can hover right over the spot
+            if (!climbing && (horiz < landAt || elytraDurability() <= 5 || flyTicks > 20 * 180)) {
                 flight = Flight.LAND;
                 efRelease();
-            } else if (efUsable()) {
+            } else if (ef) {
                 // Meteor ElytraFly does the flying; we hold the keys and point it at the target
                 efTakeOver();
                 double y = mc.player.getY();
+                if (horiz < efBestHoriz - 1 || y > efBestY + 1) {
+                    efBestHoriz = Math.min(efBestHoriz, horiz);
+                    efBestY = Math.max(efBestY, y);
+                    efProgressTick = ticks;
+                } else if (ticks - efProgressTick > 80) {
+                    warning("ElytraFly isn't moving (the server may be blocking it). Gliding instead; set ElytraFly to Packet mode or turn off use-elytra-fly.");
+                    efBroken = true;
+                    efRelease();
+                    flight = Flight.LAND;
+                    return true;
+                }
                 mc.player.setYaw(yaw);
                 mc.player.setPitch(0);
                 mc.options.forwardKey.setPressed(true);
@@ -1236,7 +1261,7 @@ public class SkyBuilder extends Module {
     }
 
     private boolean efUsable() {
-        return travel.get() == Travel.Elytra && useElytraFly.get() && Modules.get().get(ElytraFly.class) != null;
+        return !efBroken && travel.get() == Travel.Elytra && useElytraFly.get() && Modules.get().get(ElytraFly.class) != null;
     }
 
     /**
@@ -1254,7 +1279,15 @@ public class SkyBuilder extends Module {
             if (efPrevAutopilot) ef.autoPilot.set(false);
             if (efPrevMode != ElytraFlightModes.Vanilla && efPrevMode != ElytraFlightModes.Packet) ef.flightMode.set(ElytraFlightModes.Vanilla);
         }
-        if (!ef.isActive()) { ef.toggle(); efOurs = true; }
+        if (!ef.isActive()) ef.toggle();
+        efOurs = true;
+    }
+
+    private void efRestoreUser() {
+        if (efUserOn == null) return;
+        ElytraFly ef = Modules.get().get(ElytraFly.class);
+        if (ef != null && ef.isActive() != efUserOn) ef.toggle();
+        efUserOn = null;
     }
 
     /** Lets go of the movement keys and turns ElytraFly back off if we turned it on. */
@@ -1265,8 +1298,8 @@ public class SkyBuilder extends Module {
             mc.options.sneakKey.setPressed(false);
             keysHeld = false;
         }
-        ElytraFly ef = (efOurs || efSaved) ? Modules.get().get(ElytraFly.class) : null;
-        if (efOurs) {
+        ElytraFly ef = (efOurs || efSaved || efUserOn != null) ? Modules.get().get(ElytraFly.class) : null;
+        if (efOurs || efUserOn != null) {
             if (ef != null && ef.isActive()) ef.toggle();
             efOurs = false;
         }
@@ -1282,6 +1315,7 @@ public class SkyBuilder extends Module {
 
     private void endFlight(boolean blockElytra) {
         efRelease();
+        efRestoreUser();
         flight = Flight.NONE;
         flyTarget = null;
         if (blockElytra) elytraBlockedUntil = ticks + 20 * 30;
