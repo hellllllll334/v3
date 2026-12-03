@@ -39,6 +39,7 @@ Supported formats: `.litematic`, `.schem` / `.schm` (WorldEdit / Sponge v2 and v
 - If it does end up boxed in, it breaks its way out toward where it's going (the blocks are rebuilt later).
 
 ## Other useful settings
+- **nearest-first** (on): goes to the closest unfinished block it has the item for (up to 24 blocks away) instead of following the schematic's order, so it wanders less. Still respects bottom-up.
 - **use-everything-first** (on): uses up every block you're carrying before going to the chest; while a lower layer waits for blocks it keeps building the layers above. Turn off to finish each layer completely before moving up.
 - **bottom-up** (on): builds strictly one layer at a time from the bottom. When the layer it's on needs blocks you don't have, it goes to the chest and takes the shulkers holding those blocks (and every block the build uses that's in them), finishes the layer, then moves up. Blocks that can't be placed or aren't in any shulker are skipped so it never stops for good.
 - **edge-guard** (on): while walking it checks the ground ahead before every step and stops at any drop of 3+ blocks (unbuilt floors, holes, the edge of tall parts), like sneaking does. Only while Baritone is walking for Sky Builder, never when you walk yourself.

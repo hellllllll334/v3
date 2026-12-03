@@ -1,7 +1,7 @@
 // Reads .litematic, .schem / .schm (Sponge v2/v3) and vanilla .nbt structure files
 // into a flat, bottom-up sorted block list.
 const fs = require('fs')
-const nbt = require('prismarine-nbt')
+const { readNbt } = require('./nbt')
 
 // Blocks that are never placed directly
 const SKIP = new Set([
@@ -89,9 +89,7 @@ function shouldSkip (st) {
  * @returns {{name:string, blocks: {x:number,y:number,z:number,name:string,props:object,item:string}[], maxY:number}}
  */
 async function loadSchematic (file, registry, { mirror = 'none', rotation = 0 } = {}) {
-  const buf = fs.readFileSync(file)
-  const { parsed } = await nbt.parse(buf)
-  const root = nbt.simplify(parsed)
+  const root = readNbt(fs.readFileSync(file))
   const turns = (((rotation / 90) | 0) % 4 + 4) % 4
   const out = []
   const unknown = new Set()
@@ -116,9 +114,9 @@ async function loadSchematic (file, registry, { mirror = 'none', rotation = 0 } 
       const minY = r.Position.y + (sy < 0 ? sy + 1 : 0)
       const minZ = r.Position.z + (sz < 0 ? sz + 1 : 0)
       sx = Math.abs(sx); sy = Math.abs(sy); sz = Math.abs(sz)
-      const palette = (r.BlockStatePalette || []).map(stateFromTag)
+      const palette = Array.from(r.BlockStatePalette || [], stateFromTag)
       if (!palette.length || !sx || !sy || !sz) continue
-      const longs = (r.BlockStates || []).map(toBigInt)
+      const longs = Array.from(r.BlockStates || [], toBigInt)
       const bits = Math.max(2, 32 - Math.clz32(palette.length - 1))
       const mask = (1n << BigInt(bits)) - 1n
       const volume = sx * sy * sz

@@ -120,6 +120,12 @@ public class SkyBuilder extends Module {
         .defaultValue(false)
         .build());
 
+    private final Setting<Boolean> nearestFirst = sgGeneral.add(new BoolSetting.Builder()
+        .name("nearest-first")
+        .description("Go to the closest unfinished block (that you have the item for) instead of following the schematic's order. Still respects bottom-up.")
+        .defaultValue(true)
+        .build());
+
     private final Setting<Boolean> bottomUp = sgGeneral.add(new BoolSetting.Builder()
         .name("bottom-up")
         .description("Build strictly one layer at a time from the bottom. When a layer needs blocks you don't have, it gets the shulkers with those blocks before moving up.")
@@ -675,8 +681,9 @@ public class SkyBuilder extends Module {
         // Cursor hasn't reached an unfinished, loaded block yet (check cap hit / chunk not loaded)
         if (status != READY) return;
 
-        // Nothing to place around us: go to the next unfinished block
-        int c = cursor;
+        // Nothing to place around us: go to the closest unfinished block (or the next in order)
+        int near = nearestFirst.get() ? nearestTarget() : -1;
+        int c = near >= 0 ? near : cursor;
         BlockPos target = worldPos(c);
         double d = eye.squaredDistanceTo(Vec3d.ofCenter(target));
         if (d > (r - 0.5) * (r - 0.5)) {
@@ -777,6 +784,38 @@ public class SkyBuilder extends Module {
             if (!ns.isAir() && !ns.isReplaceable() && ns.getFluidState().isEmpty()) return true;
         }
         return false;
+    }
+
+    private int nearCache = -1, nearTick = -100;
+
+    /** Closest unfinished block we can place right now, searching outward up to 24 blocks. -1 if none. */
+    private int nearestTarget() {
+        if (ticks - nearTick < 10 && nearCache >= 0 && !done[nearCache] && retryAt[nearCache] <= ticks) return nearCache;
+        nearTick = ticks;
+        nearCache = -1;
+        BlockPos me = mc.player.getBlockPos();
+        int ceil = bottomUp.get() && sweepY != Integer.MIN_VALUE ? sweepY : Integer.MAX_VALUE;
+        BlockPos.Mutable p = new BlockPos.Mutable();
+        for (int rad = 1; rad <= 24; rad++) {
+            int best = -1;
+            double bestD = Double.MAX_VALUE;
+            for (int dx = -rad; dx <= rad; dx++) for (int dy = -rad; dy <= rad; dy++) for (int dz = -rad; dz <= rad; dz++) {
+                if (Math.max(Math.abs(dx), Math.max(Math.abs(dy), Math.abs(dz))) != rad) continue; // this shell only
+                int i = index.get(BlockPos.asLong(me.getX() + dx, me.getY() + dy, me.getZ() + dz));
+                if (i < 0 || done[i] || retryAt[i] > ticks) continue;
+                if (schem.y[i] > ceil) continue;
+                Item it = schem.item[i];
+                if (unavailable.contains(it) || invCount(it) <= 0) continue;
+                p.set(me.getX() + dx, me.getY() + dy, me.getZ() + dz);
+                if (!mc.world.isChunkLoaded(p.getX() >> 4, p.getZ() >> 4)) continue;
+                if (matches(mc.world.getBlockState(p), schem.state[i])) { markDone(i); continue; }
+                if (!airPlace.get() && !hasSupport(p)) continue;
+                double d = dx * dx + dy * dy + dz * dz;
+                if (d < bestD) { bestD = d; best = i; }
+            }
+            if (best >= 0) { nearCache = best; return best; }
+        }
+        return -1;
     }
 
     private int invCount(Item item) {
