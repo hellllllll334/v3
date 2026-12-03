@@ -1204,7 +1204,7 @@ public class SkyBuilder extends Module {
         if (ef != null && efUserOn == null) efUserOn = ef.isActive();
         efRelease();
         efBestHoriz = Double.MAX_VALUE;
-        efBestY = Double.MAX_VALUE;
+        efBestY = -Double.MAX_VALUE;
         efProgressTick = ticks;
         flyTarget = target;
         flight = Flight.TAKEOFF;
@@ -1278,36 +1278,17 @@ public class SkyBuilder extends Module {
             boolean climbing = escapeY != Integer.MIN_VALUE && mc.player.getY() < escapeY;
             if (!climbing) escapeY = Integer.MIN_VALUE;
             boolean ef = efUsable();
-            boolean worn = elytraDurability() <= 5 || flyTicks > 20 * 180;
-            if (!climbing && (worn || (!ef && horiz < Math.max(10, height * 1.5)))) {
+            double landAt = ef ? 3 : Math.max(10, height * 1.5); // ElytraFly can hover right over the spot
+            if (!climbing && (horiz < landAt || elytraDurability() <= 5 || flyTicks > 20 * 180)) {
                 flight = Flight.LAND;
                 efRelease();
             } else if (ef) {
-                // Meteor ElytraFly does all the flying, down included: we hold the keys and point it.
-                // Height follows a 45-degree slope down to the target (capped at cruise height),
-                // so it comes down while it flies there instead of spiralling at the end.
+                // Meteor ElytraFly does the flying; we hold the keys and point it at the target
                 efTakeOver();
                 double y = mc.player.getY();
-                double groundY = flyTarget.getY();
-                double desiredY = climbing ? escapeY + 1
-                    : horiz < 2.5 ? groundY + 1
-                    : Math.min(cruiseY, groundY + 2 + horiz);
-
-                // Over the spot and low: cancel the glide and drop onto it. ElytraFly moves us
-                // without building up speed, so this lands without fall damage.
-                if (!climbing && horiz < 2.5 && height <= 2) {
-                    efRelease();
-                    mc.player.stopGliding();
-                    mc.getNetworkHandler().sendPacket(new ClientCommandC2SPacket(mc.player, ClientCommandC2SPacket.Mode.START_FALL_FLYING));
-                    if (debug.get()) info("[debug] landed at %s", mc.player.getBlockPos().toShortString());
-                    endFlight(false);
-                    return false;
-                }
-
-                double gap = Math.abs(y - desiredY);
-                if (horiz < efBestHoriz - 1 || gap < efBestY - 1) {
+                if (horiz < efBestHoriz - 1 || y > efBestY + 1) {
                     efBestHoriz = Math.min(efBestHoriz, horiz);
-                    efBestY = Math.min(efBestY, gap);
+                    efBestY = Math.max(efBestY, y);
                     efProgressTick = ticks;
                 } else if (ticks - efProgressTick > 80) {
                     warning("ElytraFly isn't moving (the server may be blocking it). Gliding instead; set ElytraFly to Packet mode or turn off use-elytra-fly.");
@@ -1318,9 +1299,9 @@ public class SkyBuilder extends Module {
                 }
                 mc.player.setYaw(yaw);
                 mc.player.setPitch(0);
-                mc.options.forwardKey.setPressed(horiz > 0.8);
-                mc.options.jumpKey.setPressed(y < desiredY - 1);
-                mc.options.sneakKey.setPressed(y > desiredY + 0.5);
+                mc.options.forwardKey.setPressed(true);
+                mc.options.jumpKey.setPressed(y < cruiseY - 2);
+                mc.options.sneakKey.setPressed(y > cruiseY + 4);
                 keysHeld = true;
                 return true;
             } else {
