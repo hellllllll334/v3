@@ -21,7 +21,9 @@ jobs:
         working-directory: mineflayer-bot
         run: |
           npm install --omit=dev
+          if ($LASTEXITCODE) { exit 1 }
           npx --yes @yao-pkg/pkg . --output dist/Sky-Builder.exe --compress GZip
+          if ($LASTEXITCODE) { exit 1 }
       - name: Check the exe starts
         working-directory: mineflayer-bot
         run: dist\Sky-Builder.exe --selftest
