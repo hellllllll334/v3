@@ -188,12 +188,18 @@ class Builder {
     const now = Date.now()
     const have = new Map()
     const missing = new Set()
+    const me = bot.entity.position
+    const maxD2 = this.cfg.maxDistance * this.cfg.maxDistance
+    let far = 0
     let firstUndone = -1
     for (let i = this.firstUndone; i < this.blocks.length; i++) {
       if (this.done[i]) continue
       if (firstUndone < 0) firstUndone = i
       if (this.skipUntil[i] > now) continue
       const b = this.blocks[i]
+      // Too far away: skip it
+      const dx = this.base.x + b.x - me.x; const dy = this.base.y + b.y - me.y; const dz = this.base.z + b.z - me.z
+      if (dx * dx + dy * dy + dz * dz > maxD2) { far++; continue }
       let c = have.get(b.item)
       if (c === undefined) { c = this.count(b.item); have.set(b.item, c) }
       if (c <= 0) { missing.add(b.item); continue }
@@ -202,10 +208,10 @@ class Builder {
       if (!block) return { i, unloaded: true, missing, firstUndone } // fly there so it loads
       if (this.matches(block, b)) { this.markDone(i); continue }
       if (!this.cfg.airPlace && !this.hasSupport(pos)) continue
-      return { i, missing, firstUndone }
+      return { i, missing, firstUndone, far }
     }
     this.firstUndone = firstUndone < 0 ? this.blocks.length : firstUndone
-    return { i: -1, missing, firstUndone }
+    return { i: -1, missing, firstUndone, far }
   }
 
   /** Place every unfinished block in reach that we have items for, bottom-up. */
@@ -501,7 +507,7 @@ class Builder {
     const bot = this.bot
     const far = bot.entity.position.distanceTo(this.base)
     if (far > this.cfg.maxDistance) {
-      throw new Error(`the build origin ${this.base} is ${Math.round(far)} blocks away (maxDistance ${this.cfg.maxDistance}). Check origin in config.json`)
+      this.log(`Note: the build origin is ${Math.round(far)} blocks away; blocks further than maxDistance (${this.cfg.maxDistance}) are skipped.`)
     }
     await this.scan()
     await this.hover.takeoff()
@@ -518,6 +524,13 @@ class Builder {
       if (t.i < 0) {
         if (t.firstUndone < 0) {
           this.log(`Build finished! ${this.status()}`)
+          await this.hover.land()
+          this.running = false
+          return
+        }
+        // Only blocks that are too far away are left: skip them and finish
+        if (t.missing.size === 0 && t.far > 0 && this.onlyFarLeft(t.far)) {
+          this.log(`Built everything within ${this.cfg.maxDistance} blocks. Skipped ${t.far} blocks that are further away.`)
           await this.hover.land()
           this.running = false
           return
@@ -552,6 +565,13 @@ class Builder {
       const n = await this.placeAround()
       if (n === 0) this.skipUntil[t.i] = Date.now() + 15000
     }
+  }
+
+  /** True when every unfinished block is one of the 'far' ones. */
+  onlyFarLeft (far) {
+    let left = 0
+    for (let i = this.firstUndone; i < this.blocks.length; i++) if (!this.done[i]) left++
+    return left === far
   }
 
   stop () {

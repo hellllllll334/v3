@@ -37,4 +37,4 @@ If 6b6t sends a verify link, the bot opens it in your browser. Fill it in yourse
 ## Settings worth knowing
 - `hoverSpeed` (0.8 blocks/tick) and `hoverVerticalSpeed` (0.5): lower them if 6b6t pulls the bot back (rubberbands).
 - `placeDelayMs` (80): raise it if it gets kicked for placing too fast.
-- `maxDistance` (1000): refuses to start if the build is further away than this (stops it flying off when the origin is wrong).
+- `maxDistance` (1000): blocks further than this from the bot are skipped (so it never flies off when the origin is wrong). When only far blocks are left it says how many it skipped and stops.
