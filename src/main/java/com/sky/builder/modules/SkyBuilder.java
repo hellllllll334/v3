@@ -120,6 +120,19 @@ public class SkyBuilder extends Module {
         .defaultValue(false)
         .build());
 
+    private final Setting<Boolean> usePrinter = sgPlace.add(new BoolSetting.Builder()
+        .name("use-dino-printer")
+        .description("Let Dino Printer place the blocks (it prints the Litematica placement); Sky Builder does the flying, shulker refills and skipping. Turned on while building, off during refills.")
+        .defaultValue(true)
+        .build());
+
+    private final Setting<String> printerName = sgPlace.add(new StringSetting.Builder()
+        .name("printer-module")
+        .description("Meteor module name of the printer. If it isn't found, the first module with 'printer' in its name is used.")
+        .defaultValue("dino-printer")
+        .visible(usePrinter::get)
+        .build());
+
     private final Setting<Boolean> nearestFirst = sgGeneral.add(new BoolSetting.Builder()
         .name("nearest-first")
         .description("Go to the closest unfinished block (that you have the item for) instead of following the schematic's order. Still respects bottom-up.")
@@ -458,6 +471,7 @@ public class SkyBuilder extends Module {
     @Override
     public void onDeactivate() {
         hoverPoint = null;
+        restorePrinter();
         efRelease();
         efRestoreUser();
         if (mc.player != null) stopPath(); else stopBaritone();
@@ -536,6 +550,8 @@ public class SkyBuilder extends Module {
         // While flying, the elytra controller has full control
         if (tickElytra()) return;
         if (tickHover()) return;
+        // Dino Printer places while we build here; off during refills, flights and mending
+        setPrinter(state == State.BUILDING && flight == Flight.NONE && !mending);
         tickUnstuck();
 
         stateTicks++;
@@ -633,6 +649,7 @@ public class SkyBuilder extends Module {
         int budget = rotate.get() ? 1 : placesPerTick.get();
         boolean placedAny = false;
         boolean recheck = repairBroken.get() && ticks % 20 == 0;
+        waitingOnPrinter.clear();
 
         // Only blocks within reach: (2r+1)^3 hash lookups, cheap every tick
         for (int dy = -ri; dy <= ri && budget > 0; dy++) {
@@ -656,6 +673,11 @@ public class SkyBuilder extends Module {
 
                     BlockState ws = mc.world.getBlockState(mpos);
                     if (matches(ws, schem.state[i])) { markDone(i); continue; }
+                    if (printerOn()) {
+                        // Dino Printer places these; just remember what we're waiting for
+                        if (invCount(schem.item[i]) > 0) waitingOnPrinter.add(i);
+                        continue;
+                    }
                     if (tryPlace(i, mpos.toImmutable(), ws)) {
                         retryAt[i] = ticks + 6;
                         budget--;
@@ -663,6 +685,16 @@ public class SkyBuilder extends Module {
                     }
                 }
             }
+        }
+
+        // Printer has blocks to place here: stay while it keeps placing, move on once it stops
+        if (!waitingOnPrinter.isEmpty()) {
+            if (placed != printerSeen) { printerSeen = placed; printerWaitStart = ticks; }
+            if (ticks - printerWaitStart < 60) { stopPath(); waitingOnPrinter.clear(); return; }
+            for (int k = 0; k < waitingOnPrinter.size(); k++) retryAt[waitingOnPrinter.getInt(k)] = ticks + 20 * 60;
+            if (debug.get()) info("[debug] printer stopped placing %d blocks here, moving on", waitingOnPrinter.size());
+            waitingOnPrinter.clear();
+            nearCache = -1;
         }
 
         int status = advanceCursor();
@@ -801,6 +833,11 @@ public class SkyBuilder extends Module {
     }
 
     private int nearCache = -1, nearTick = -100, travelFor = -1, travelStart;
+    private Boolean printerWasOn;
+    private Module printerMod;
+    private boolean printerWarned;
+    private int printerSeen = -1, printerWaitStart;
+    private final it.unimi.dsi.fastutil.ints.IntArrayList waitingOnPrinter = new it.unimi.dsi.fastutil.ints.IntArrayList();
 
     /** Closest unfinished block we can place right now, searching outward up to 24 blocks. -1 if none. */
     private int nearestTarget() {
@@ -830,6 +867,50 @@ public class SkyBuilder extends Module {
             if (best >= 0) { nearCache = best; return best; }
         }
         return -1;
+    }
+
+    private Module printer() {
+        if (printerMod != null) return printerMod;
+        Module m = Modules.get().get(printerName.get());
+        if (m == null) {
+            for (Module x : Modules.get().getAll()) {
+                String n = x.name.toLowerCase();
+                if (x != this && n.contains("printer") && n.contains("dino")) { m = x; break; }
+            }
+        }
+        if (m == null) {
+            for (Module x : Modules.get().getAll()) {
+                if (x != this && x.name.toLowerCase().contains("printer")) { m = x; break; }
+            }
+        }
+        if (m != null && printerMod == null) info("Using printer module '%s'.", m.name);
+        printerMod = m;
+        return m;
+    }
+
+    private boolean printerOn() {
+        return usePrinter.get() && printerMod != null && printerMod.isActive() && printerWasOn != null;
+    }
+
+    private void setPrinter(boolean on) {
+        if (!usePrinter.get()) return;
+        Module m = printer();
+        if (m == null) {
+            if (on && !printerWarned) {
+                warning("Couldn't find Dino Printer (set printer-module to its name). Placing blocks myself.");
+                printerWarned = true;
+            }
+            return;
+        }
+        if (printerWasOn == null) printerWasOn = m.isActive();
+        if (m.isActive() != on) m.toggle();
+    }
+
+    private void restorePrinter() {
+        if (printerMod != null && printerWasOn != null && printerMod.isActive() != printerWasOn) printerMod.toggle();
+        printerWasOn = null;
+        printerMod = null;
+        printerWarned = false;
     }
 
     private int invCount(Item item) {
