@@ -55,6 +55,8 @@ const DEFAULTS = {
   eatBelow: 14,
   mendBelow: 120,
   mendTo: 400,
+  stuckSeconds: 15,
+  skipStuckMinutes: 5,
   reconnectSeconds: 20,
   openVerifyLinkInBrowser: true
 }

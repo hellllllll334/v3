@@ -12,6 +12,16 @@ const OPPOSITE = { north: 'south', south: 'north', east: 'west', west: 'east' }
 
 const key = (x, y, z) => `${x},${y},${z}`
 
+class StuckError extends Error {}
+/** Resolve p, or throw StuckError if it takes longer than ms (the bot is standing still / frozen). */
+function withTimeout (p, ms) {
+  let timer
+  return Promise.race([
+    p.finally(() => clearTimeout(timer)),
+    new Promise((resolve, reject) => { timer = setTimeout(() => reject(new StuckError('stuck')), ms) })
+  ])
+}
+
 class Builder {
   constructor (schem, cfg, log) {
     this.cfg = cfg
@@ -244,7 +254,15 @@ class Builder {
         if (this.count(b.item) <= 0) continue
         const pos = this.worldPos(i)
         if (!this.cfg.airPlace && !this.hasSupport(pos)) continue
-        if (await this.placeAt(i)) {
+        let ok = false
+        try {
+          ok = await withTimeout(this.placeAt(i), this.cfg.stuckSeconds * 1000)
+        } catch (e) {
+          this.log(`Stuck placing at ${this.worldPos(i)}, skipping that block.`)
+          this.skipUntil[i] = Date.now() + this.cfg.skipStuckMinutes * 60000
+          continue
+        }
+        if (ok) {
           n++; progress = true
           if (this.cfg.placeDelayMs > 0) await sleep(this.cfg.placeDelayMs)
         } else {
@@ -537,7 +555,7 @@ class Builder {
         }
         if (t.missing.size > 0) {
           this.log(`Out of: ${[...t.missing].slice(0, 6).join(', ')}${t.missing.size > 6 ? '...' : ''}`)
-          try { await this.refill(); this.idlePasses = 0 } catch (e) {
+          try { await withTimeout(this.refill(), 180000); this.idlePasses = 0 } catch (e) {
             this.log(`Refill problem: ${e.message}. Trying again in 60s.`)
             this.hover.hold()
             await sleep(60000)
@@ -553,17 +571,29 @@ class Builder {
       this.idlePasses = 0
 
       const pos = this.worldPos(t.i)
+      const skipMs = this.cfg.skipStuckMinutes * 60000
       try {
-        await this.hover.flyTo(this.hoverPointFor(pos), 1.2)
+        // Normal flight time plus stuckSeconds; longer than that means it's standing still
+        const flyMs = this.cfg.stuckSeconds * 1000 + bot.entity.position.distanceTo(pos) / Math.max(0.1, this.cfg.hoverSpeed) * 60
+        await withTimeout(this.hover.flyTo(this.hoverPointFor(pos), 1.2), flyMs)
       } catch (e) {
-        this.log(`Flying: ${e.message}`)
-        this.skipUntil[t.i] = Date.now() + 60000
+        this.log(`Can't get to ${pos} (${e instanceof StuckError ? 'stuck' : e.message}), skipping that block.`)
+        this.skipUntil[t.i] = Date.now() + skipMs
+        this.hover.hold()
         continue
       }
       this.hover.hold()
       if (t.unloaded) continue // it's loaded now; pick again
-      const n = await this.placeAround()
-      if (n === 0) this.skipUntil[t.i] = Date.now() + 15000
+      const placedBefore = this.placed
+      try {
+        await withTimeout(this.placeAround(), this.cfg.stuckSeconds * 4000)
+      } catch (e) {
+        this.log(`Froze while placing near ${pos}, skipping it.`)
+        this.skipUntil[t.i] = Date.now() + skipMs
+        continue
+      }
+      // Went there and placed nothing: skip this block for a while so it doesn't stand around
+      if (this.placed === placedBefore) this.skipUntil[t.i] = Date.now() + skipMs
     }
   }
 
