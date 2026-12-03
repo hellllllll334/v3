@@ -1225,9 +1225,27 @@ public class SkyBuilder extends Module {
             return;
         }
 
-        // Scan every shulker's contents and pick the best one
         int n = containerSlots(h);
         Set<Item> inChest = new HashSet<>();
+
+        // Loose items in the chest (not in a shulker): take what we need straight out
+        int clicks = 0;
+        for (int s = 0; s < n && clicks < clicksPerTick.get(); s++) {
+            ItemStack st = h.getSlot(s).getStack();
+            if (st.isEmpty() || Utils.isShulker(st.getItem())) continue;
+            inChest.add(st.getItem());
+            Integer need = needed.get(st.getItem());
+            if (need == null || need <= 0 || freeSlots() <= keepFree.get()) continue;
+            Item it = st.getItem();
+            int count = st.getCount();
+            InvUtils.shiftClick().slotId(s);
+            needed.put(it, need - count);
+            clicks++;
+        }
+        if (clicks > 0) return;
+        if (refillFor.stream().anyMatch(it -> InvUtils.find(it).count() > 0)) refillFor.removeIf(it -> InvUtils.find(it).count() > 0);
+
+        // Scan every shulker's contents and pick the best one
         int best = -1, bestScore = 0, boxes = 0, firstMissing = -1, firstAny = -1;
         ItemStack[] contents = new ItemStack[27];
         for (int s = 0; s < n; s++) {
