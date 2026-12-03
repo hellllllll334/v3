@@ -1,0 +1,46 @@
+# Sky Builder (Meteor addon, Minecraft 1.21.11)
+
+Prints Litematica schematics from inside your own client. When it runs out of a block it walks to your supply chest, checks what's in each shulker, takes the best one, unpacks what it needs, breaks the box and puts it back.
+
+## Mods you need (in `.minecraft/mods`)
+- Fabric Loader for 1.21.11
+- Meteor Client for 1.21.11
+- **Sky Builder** (`sky-builder-x.x.x.jar`, built from this folder)
+- Baritone for Meteor (optional, so it can walk by itself. Without it, stand near what's being built)
+
+Litematica is optional. If it's installed, Sky Builder builds the placement you already have loaded in Litematica (the selected one, or the first enabled one), with its origin, rotation and mirror. Without it, put schematics in `.minecraft/schematics` and type the file name.
+
+Supported formats: `.litematic`, `.schem` / `.schm` (WorldEdit / Sponge v2 and v3), and vanilla `.nbt` structure files. The format is detected from the file itself.
+
+## Getting the .jar without Gradle (GitHub builds it for you)
+1. Make a free account at github.com and click **New repository** (name it `sky-builder`, set it to Public or Private).
+2. Click **uploading an existing file** and drag in **everything inside this folder**, including the `.github` folder. Then click **Commit changes**.
+   - If the `.github` folder doesn't upload, create the file by hand: **Add file → Create new file**, name it `.github/workflows/dev_build.yml`, and paste in the contents of that file.
+3. Open the **Actions** tab. A build runs on its own and takes about 3–5 minutes.
+4. When it's green, go to **Releases → Sky Builder (latest build)** and download the `.jar`.
+5. If it's red, open the failed run, copy the error and send it to me so I can fix it.
+
+## Using it
+1. In Meteor's GUI, open the **Sky Builder** category and the **sky-builder** module.
+2. Either load the schematic in Litematica and place it where you want it (**use-litematica-placement** is on by default), or set **schematic** to your file name (for example `christmas.schem`, or just `christmas`) and set **origin** / turn on **origin-at-player**.
+3. On start it scans the area and counts blocks that are already built, so it carries on where you left off.
+4. Set **supply-chest** to the chest holding your shulkers.
+5. If you use Baritone, type `#allowBreak false` and `#allowPlace false` in chat once, so Baritone doesn't dig or bridge through your build.
+6. Turn on Meteor's **AutoEat** so it eats apples while it builds.
+7. **Elytra:** with **travel-mode = Elytra** (the default), wear an elytra and carry firework rockets. Trips longer than **elytra-min-distance** are flown at **cruise-height** above the build, and shorter ones are walked with Baritone. Each refill also tops up rockets and XP bottles from the shulkers. With **auto-mend** on, it throws XP bottles at its feet to repair a Mending elytra when it gets low.
+8. Turn the module on. The module list shows its progress, for example `1520/8000 building`.
+
+## Why it doesn't lag
+- The schematic loads on a background thread, so even huge builds don't freeze the game.
+- Each tick it only looks up blocks within reach, rather than searching the whole schematic.
+- Placements per tick are capped (1 per tick with rotate on, otherwise `blocks-per-tick`).
+- Blocks it just placed aren't sent again while the server confirms them, which avoids packet spam and ghost blocks.
+- Inventory clicks per tick are capped (`clicks-per-tick`), so 6b6t is less likely to kick it.
+- There's no 3D rendering.
+
+## Limits
+- Elytra flight is simple autopilot (rockets plus pitch control), not pathfinding. Make sure the area above your build and chest is open sky. In the Nether or under a roof, use travel-mode Walk.
+- Litematica sub-regions you've moved by hand inside a placement aren't followed. Only the main placement's origin, rotation and mirror are used.
+- With air-place off, every block needs something next to it. Blocks it can't place get retried on later passes. After 3 passes it stops and tells you how many are left.
+- Facing is best effort. Stairs, doors, gates, beds and most "front-facing" blocks (furnaces, pumpkins, etc.) should come out right. Rails, redstone and anvils may need fixing by hand.
+- Wrong blocks already sitting where the build goes are left alone.

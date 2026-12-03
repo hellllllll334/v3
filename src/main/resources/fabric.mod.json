@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "sky-builder",
+  "version": "${version}",
+  "name": "Sky Builder",
+  "description": "Litematica printer that refills from shulkers in a chest. Made for 6b6t.",
+  "authors": ["Sky"],
+  "icon": "assets/skybuilder/icon.png",
+  "environment": "client",
+  "entrypoints": {
+    "meteor": ["com.sky.builder.SkyBuilderAddon"]
+  },
+  "custom": {
+    "meteor-client:color": "255,105,180"
+  },
+  "depends": {
+    "java": ">=21",
+    "minecraft": ["${mc_version}"],
+    "meteor-client": "*"
+  }
+}
