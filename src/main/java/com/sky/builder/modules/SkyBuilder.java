@@ -687,9 +687,21 @@ public class SkyBuilder extends Module {
         BlockPos target = worldPos(c);
         double d = eye.squaredDistanceTo(Vec3d.ofCenter(target));
         if (d > (r - 0.5) * (r - 0.5)) {
+            // Can't get to it (walled in, no path, hover blocked): skip it for 5 minutes
+            if (c != travelFor) { travelFor = c; travelStart = ticks; }
+            int limit = 20 * 15 + (int) (Math.sqrt(d) * 3);
+            if (ticks - travelStart > limit) {
+                if (debug.get()) info("[debug] can't reach %s, skipping it for now", target.toShortString());
+                retryAt[c] = ticks + 20 * 60 * 5;
+                travelFor = -1;
+                nearCache = -1;
+                stopPath();
+                return;
+            }
             if (walk.get()) pathToBuild(target);
             return;
         }
+        travelFor = -1;
         // That block would box you in from here: go stand somewhere else to place it
         if (trapBlocked && walk.get()) {
             BlockPos spot = findStandSpot(target, mc.player.getBlockPos());
@@ -704,7 +716,9 @@ public class SkyBuilder extends Module {
 
         // In reach but can't be placed (no support / entity in the way)
         if (++cursorStuck > 40) {
-            retryAt[c] = SKIP; // skip until next pass
+            if (debug.get()) info("[debug] can't place %s, skipping it for now", target.toShortString());
+            retryAt[c] = c == cursor ? SKIP : ticks + 20 * 60 * 5; // skip until next pass / for 5 minutes
+            nearCache = -1;
             cursorStuck = 0;
         }
     }
@@ -786,7 +800,7 @@ public class SkyBuilder extends Module {
         return false;
     }
 
-    private int nearCache = -1, nearTick = -100;
+    private int nearCache = -1, nearTick = -100, travelFor = -1, travelStart;
 
     /** Closest unfinished block we can place right now, searching outward up to 24 blocks. -1 if none. */
     private int nearestTarget() {
