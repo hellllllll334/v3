@@ -33,7 +33,7 @@ Supported formats: `.litematic`, `.schem` / `.schm` (WorldEdit / Sponge v2 and v
 ## Other useful settings
 - **use-everything-first** (on): uses up every block you're carrying before going to the chest; while a lower layer waits for blocks it keeps building the layers above. Turn off to finish each layer completely before moving up.
 - **bottom-up** (on): builds strictly one layer at a time from the bottom. When the layer it's on needs blocks you don't have, it goes to the chest and takes the shulkers holding those blocks (and every block the build uses that's in them), finishes the layer, then moves up. Blocks that can't be placed or aren't in any shulker are skipped so it never stops for good.
-- **edge-guard** (on): while walking it checks the ground ahead before every step and stops at any drop of 2+ blocks (unbuilt floors, holes, the edge of the build), like sneaking does. Normal 1-block steps down are still allowed.
+- **edge-guard** (on): while walking it checks the ground ahead before every step and stops at any drop of 3+ blocks (unbuilt floors, holes, the edge of tall parts), like sneaking does. Only while Baritone is walking for Sky Builder, never when you walk yourself.
 - **baritone-no-drops** (on): while it runs, Baritone won't drop more than 1 block, and no parkour jumps over gaps, so it doesn't fall into holes it can't climb out of. If it still gets stuck in a hole, it flies straight up out of it with the elytra.
 - **max-distance** (1000): it refuses to start if the build is further than this, and never travels further. If you see "origin is 0, 0, 0" or "the build is ... blocks away", the Litematica placement wasn't found (save the schematic and place it in Litematica) or the origin setting is wrong.
 - **debug-messages** (on): says in chat what step it's on. Turn off once everything works.
@@ -41,7 +41,7 @@ Supported formats: `.litematic`, `.schem` / `.schm` (WorldEdit / Sponge v2 and v
 - **break-wrong-blocks** (off): mines blocks sitting where the build needs something else. Never touches the supply chest.
 - **start-at-chest** (on): on start it goes to the supply chest first, unpacks a shulker and builds with what was in it.
 - **shulker-pick**: `First` (default) takes the first shulker in the chest that has any block the build uses and places what's in it; when that runs out it grabs the next one. `Best` takes the box that covers the most of what's still needed.
-- **use-elytra-fly** (on): long flights cruise with Meteor's ElytraFly and Sky Builder steers it. No fireworks are used at all: ElytraFly's own firework autopilot is switched off during the flight, and Pitch40/Bounce mode is switched to Vanilla while it flies. Your ElytraFly settings are put back when it lands. Takeoff and landing are still done safely by Sky Builder: a quick hop-and-open takeoff, and when it's right above the target it cancels the glide and drops the last block or two (both ideas from the Elytra Control mod by Smootheez, rewritten here).
+- **use-meteor-elytra-fly** (off): fly with Meteor's ElytraFly module instead of Sky Builder's own elytra autopilot (quick hop takeoff, rockets on long trips, glide down and drop onto the spot).
 - Snow layers and powder snow where the build goes are cleared automatically, and it jumps / re-paths / flies if Baritone gets stuck.
 - **shulkers-per-trip** (1): how many boxes to unpack per chest trip.
 

@@ -196,7 +196,7 @@ public class SkyBuilder extends Module {
 
     private final Setting<Boolean> edgeGuard = sgTravel.add(new BoolSetting.Builder()
         .name("edge-guard")
-        .description("While walking, check the ground ahead before each step and stop at any drop of 2+ blocks (unbuilt floors, holes, the edge of the build). 1-block steps down are still fine.")
+        .description("While Baritone walks for Sky Builder, check the ground ahead before each step and stop at any drop of 3+ blocks (unbuilt floors, holes, the edge of tall parts).")
         .defaultValue(true)
         .build());
 
@@ -215,9 +215,9 @@ public class SkyBuilder extends Module {
         .build());
 
     private final Setting<Boolean> useElytraFly = sgTravel.add(new BoolSetting.Builder()
-        .name("use-elytra-fly")
-        .description("Cruise with Meteor's ElytraFly (Vanilla or Packet mode, uses your ElytraFly settings) and steer it automatically. Takeoff and landing stay safe and automatic.")
-        .defaultValue(true)
+        .name("use-meteor-elytra-fly")
+        .description("Fly with Meteor's ElytraFly module instead of Sky Builder's own elytra autopilot. Off by default.")
+        .defaultValue(false)
         .visible(() -> travel.get() == Travel.Elytra)
         .build());
 
@@ -1064,11 +1064,12 @@ public class SkyBuilder extends Module {
     private void onClipAtLedge(ClipAtLedgeEvent event) {
         if (!edgeGuard.get() || schem == null || mc.player == null || mc.world == null) return;
         if (flight != Flight.NONE || !mc.player.isOnGround()) return;
+        if (!(pathing && PathManagers.get().isPathing())) return; // never when you're walking yourself
         Vec3d v = mc.player.getVelocity();
         double len = Math.sqrt(v.x * v.x + v.z * v.z);
         if (len < 1.0E-3) return;
         BlockPos ahead = BlockPos.ofFloored(mc.player.getX() + v.x / len * 0.6, mc.player.getY() + 0.01, mc.player.getZ() + v.z / len * 0.6);
-        if (dropBelow(ahead) >= 2) event.setClip(true);
+        if (dropBelow(ahead) >= 3) event.setClip(true);
     }
 
     private int dropBelow(BlockPos feet) {
