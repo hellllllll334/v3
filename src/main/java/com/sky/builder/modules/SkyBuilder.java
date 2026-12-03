@@ -1104,9 +1104,15 @@ public class SkyBuilder extends Module {
                 flight = Flight.CRUISE;
                 return true;
             }
+            // Quick takeoff (idea from the Elytra Control mod): a small hop, then open the elytra
+            // straight away instead of waiting to fall from a full jump. No fireworks needed.
             if (mc.player.isOnGround()) {
-                if (flyTicks % 10 == 1) mc.player.jump();
-            } else if (mc.player.getVelocity().y < 0 && flyTicks % 3 == 0) {
+                if (flyTicks % 10 == 1) {
+                    Vec3d v = mc.player.getVelocity();
+                    mc.player.setVelocity(v.x, 0.5, v.z);
+                }
+            } else if (flyTicks % 3 == 0) {
+                mc.player.startGliding();
                 mc.getNetworkHandler().sendPacket(new ClientCommandC2SPacket(mc.player, ClientCommandC2SPacket.Mode.START_FALL_FLYING));
             }
             if (flyTicks > 100) {
@@ -1168,6 +1174,16 @@ public class SkyBuilder extends Module {
                 mc.player.setPitch(pitch);
                 return true;
             }
+        }
+
+        // Right above the target and low: cancel the glide and drop the last bit (idea from the
+        // Elytra Control mod). Sending START_FALL_FLYING while gliding makes the server stop it.
+        if (horiz < 2.5 && height >= -0.5 && height <= 2 && vel.y > -0.5) {
+            mc.player.stopGliding();
+            mc.getNetworkHandler().sendPacket(new ClientCommandC2SPacket(mc.player, ClientCommandC2SPacket.Mode.START_FALL_FLYING));
+            if (debug.get()) info("[debug] landed at %s", mc.player.getBlockPos().toShortString());
+            endFlight(false);
+            return false;
         }
 
         // LAND: glide at the target without rockets. Gliding only resets fall damage while
