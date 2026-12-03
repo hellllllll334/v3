@@ -4,6 +4,7 @@ import com.sky.builder.LitematicaBridge;
 import com.sky.builder.Schematic;
 import com.sky.builder.SkyBuilderAddon;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+import meteordevelopment.meteorclient.events.entity.player.ClipAtLedgeEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.pathing.PathManagers;
 import meteordevelopment.meteorclient.settings.*;
@@ -187,6 +188,12 @@ public class SkyBuilder extends Module {
         .defaultValue(true)
         .build());
 
+    private final Setting<Boolean> edgeGuard = sgTravel.add(new BoolSetting.Builder()
+        .name("edge-guard")
+        .description("While walking, check the ground ahead before each step and stop at any drop of 2+ blocks (unbuilt floors, holes, the edge of the build). 1-block steps down are still fine.")
+        .defaultValue(true)
+        .build());
+
     private final Setting<Integer> elytraMinDistance = sgTravel.add(new IntSetting.Builder()
         .name("elytra-min-distance")
         .description("Only fly when the trip is at least this many blocks (horizontal). Shorter trips are walked.")
@@ -328,7 +335,7 @@ public class SkyBuilder extends Module {
     private int efProgressTick;
     private Vec3d lastPos;
     private int stillTicks, unstuckTries, escapeY = Integer.MIN_VALUE;
-    private Object savedFallHeight;
+    private Object savedFallHeight, savedParkour;
 
     private record Placement(BlockPos neighbour, Direction face, Vec3d hit) {}
 
@@ -990,15 +997,55 @@ public class SkyBuilder extends Module {
             if (savedFallHeight == null) savedFallHeight = value.get(setting);
             value.set(setting, 1);
         } catch (Throwable ignored) {}
+        try {
+            // No parkour jumps over gaps in the build
+            Object setting = baritoneSetting("allowParkour");
+            java.lang.reflect.Field value = setting.getClass().getField("value");
+            if (savedParkour == null) savedParkour = value.get(setting);
+            value.set(setting, false);
+        } catch (Throwable ignored) {}
     }
 
     private void restoreBaritoneFalls() {
-        if (savedFallHeight == null) return;
         try {
-            Object setting = baritoneSetting("maxFallHeightNoWater");
-            setting.getClass().getField("value").set(setting, savedFallHeight);
+            if (savedFallHeight != null) {
+                Object setting = baritoneSetting("maxFallHeightNoWater");
+                setting.getClass().getField("value").set(setting, savedFallHeight);
+            }
+            if (savedParkour != null) {
+                Object setting = baritoneSetting("allowParkour");
+                setting.getClass().getField("value").set(setting, savedParkour);
+            }
         } catch (Throwable ignored) {}
         savedFallHeight = null;
+        savedParkour = null;
+    }
+
+    /**
+     * Edge guard: before each step on the ground, look at the block you're about to step onto.
+     * If there are 2+ empty blocks under it (an unbuilt floor, a hole, the edge of the build),
+     * clip at the ledge like sneaking does, so you never walk off it.
+     */
+    @EventHandler
+    private void onClipAtLedge(ClipAtLedgeEvent event) {
+        if (!edgeGuard.get() || schem == null || mc.player == null || mc.world == null) return;
+        if (flight != Flight.NONE || !mc.player.isOnGround()) return;
+        Vec3d v = mc.player.getVelocity();
+        double len = Math.sqrt(v.x * v.x + v.z * v.z);
+        if (len < 1.0E-3) return;
+        BlockPos ahead = BlockPos.ofFloored(mc.player.getX() + v.x / len * 0.6, mc.player.getY() + 0.01, mc.player.getZ() + v.z / len * 0.6);
+        if (dropBelow(ahead) >= 2) event.setClip(true);
+    }
+
+    private int dropBelow(BlockPos feet) {
+        int drop = 0;
+        for (int i = 1; i <= 3; i++) {
+            BlockPos p = feet.down(i);
+            BlockState st = mc.world.getBlockState(p);
+            if (!st.getCollisionShape(mc.world, p).isEmpty() || !st.getFluidState().isEmpty()) break;
+            drop++;
+        }
+        return drop;
     }
 
     @SuppressWarnings("unchecked")
