@@ -41,7 +41,7 @@ Supported formats: `.litematic`, `.schem` / `.schm` (WorldEdit / Sponge v2 and v
 - **break-wrong-blocks** (off): mines blocks sitting where the build needs something else. Never touches the supply chest.
 - **start-at-chest** (on): on start it goes to the supply chest first, unpacks a shulker and builds with what was in it.
 - **shulker-pick**: `First` (default) takes the first shulker in the chest that has any block the build uses and places what's in it; when that runs out it grabs the next one. `Best` takes the box that covers the most of what's still needed.
-- **use-meteor-elytra-fly** (off): fly with Meteor's ElytraFly module instead of Sky Builder's own elytra autopilot (quick hop takeoff, rockets on long trips, glide down and drop onto the spot).
+- **use-meteor-elytra-fly** (off): fly with Meteor's ElytraFly module instead of Sky Builder's own elytra autopilot (normal jump takeoff, rockets on long trips, glide down and drop onto the spot).
 - Snow layers and powder snow where the build goes are cleared automatically, and it jumps / re-paths / flies if Baritone gets stuck.
 - **shulkers-per-trip** (1): how many boxes to unpack per chest trip.
 

@@ -346,7 +346,7 @@ public class SkyBuilder extends Module {
     private double efBestHoriz, efBestY;
     private int efProgressTick;
     private Vec3d lastPos;
-    private int pathFails;
+    private int pathFails, openSentTick = -100;
     private int stillTicks, unstuckTries, escapeY = Integer.MIN_VALUE;
     private Object savedFallHeight, savedParkour;
 
@@ -1234,16 +1234,13 @@ public class SkyBuilder extends Module {
                 flight = Flight.CRUISE;
                 return true;
             }
-            // Quick takeoff (idea from the Elytra Control mod): a small hop, then open the elytra
-            // straight away instead of waiting to fall from a full jump. No fireworks needed.
+            // Normal jump, then open the elytra once we start falling (what the vanilla client does).
+            // Wait for the server to confirm before sending again: a second packet would close it.
             if (mc.player.isOnGround()) {
-                if (flyTicks % 10 == 1) {
-                    Vec3d v = mc.player.getVelocity();
-                    mc.player.setVelocity(v.x, 0.5, v.z);
-                }
-            } else if (flyTicks % 3 == 0) {
-                mc.player.startGliding();
+                if (flyTicks % 10 == 1) mc.player.jump();
+            } else if (mc.player.getVelocity().y < 0 && ticks - openSentTick > 10) {
                 mc.getNetworkHandler().sendPacket(new ClientCommandC2SPacket(mc.player, ClientCommandC2SPacket.Mode.START_FALL_FLYING));
+                openSentTick = ticks;
             }
             if (flyTicks > 100) {
                 warning("Elytra takeoff failed (roof above you?), walking for a while.");
@@ -1260,7 +1257,8 @@ public class SkyBuilder extends Module {
                 return false;
             }
             // Falling without gliding (e.g. server reset it): redeploy
-            if (flyTicks % 5 == 0 && wearingElytra()) {
+            if (ticks - openSentTick > 10 && mc.player.getVelocity().y < 0 && wearingElytra()) {
+                openSentTick = ticks;
                 mc.getNetworkHandler().sendPacket(new ClientCommandC2SPacket(mc.player, ClientCommandC2SPacket.Mode.START_FALL_FLYING));
             }
             if (flyTicks > 20 * 240) { endFlight(true); return false; }
