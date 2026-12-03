@@ -192,9 +192,9 @@ public class SkyBuilder extends Module {
 
     private final Setting<Integer> rocketDelay = sgTravel.add(new IntSetting.Builder()
         .name("rocket-delay")
-        .description("Minimum ticks between rockets.")
+        .description("Minimum ticks between rockets (only without use-elytra-fly).")
         .defaultValue(30).range(10, 200).sliderRange(10, 100)
-        .visible(() -> travel.get() == Travel.Elytra)
+        .visible(() -> travel.get() == Travel.Elytra && !useElytraFly.get())
         .build());
 
     private final Setting<Integer> minDurability = sgTravel.add(new IntSetting.Builder()
@@ -257,9 +257,9 @@ public class SkyBuilder extends Module {
 
     private final Setting<Integer> rocketReserve = sgRefill.add(new IntSetting.Builder()
         .name("rocket-reserve")
-        .description("On each refill, also top up firework rockets to this many (elytra mode).")
+        .description("On each refill, also top up firework rockets to this many (elytra mode without use-elytra-fly).")
         .defaultValue(64).range(0, 576).sliderRange(0, 192)
-        .visible(() -> travel.get() == Travel.Elytra)
+        .visible(() -> travel.get() == Travel.Elytra && !useElytraFly.get())
         .build());
 
     private final Setting<Integer> xpReserve = sgRefill.add(new IntSetting.Builder()
@@ -298,7 +298,8 @@ public class SkyBuilder extends Module {
     private Flight flight = Flight.NONE;
     private BlockPos flyTarget;
     private int flyTicks, rocketCd, cruiseY, elytraBlockedUntil;
-    private boolean warnedNoRockets, mending, efOurs, efWarned, keysHeld;
+    private boolean warnedNoRockets, mending, efOurs, keysHeld, efSaved, efPrevFireworks, efPrevAutopilot;
+    private ElytraFlightModes efPrevMode;
     private Vec3d lastPos;
     private int stillTicks, unstuckTries;
 
@@ -1054,7 +1055,7 @@ public class SkyBuilder extends Module {
         if (flight == Flight.TAKEOFF) {
             if (!wearingElytra()) { endFlight(false); return false; }
             if (gliding) {
-                fireRocket();
+                if (!efUsable()) fireRocket();
                 flight = Flight.CRUISE;
                 return true;
             }
@@ -1099,8 +1100,7 @@ public class SkyBuilder extends Module {
                 efRelease();
             } else if (efUsable()) {
                 // Meteor ElytraFly does the flying; we hold the keys and point it at the target
-                ElytraFly ef = Modules.get().get(ElytraFly.class);
-                if (!ef.isActive()) { ef.toggle(); efOurs = true; }
+                efTakeOver();
                 double y = mc.player.getY();
                 mc.player.setYaw(yaw);
                 mc.player.setPitch(0);
@@ -1137,16 +1137,25 @@ public class SkyBuilder extends Module {
     }
 
     private boolean efUsable() {
-        if (!useElytraFly.get()) return false;
+        return travel.get() == Travel.Elytra && useElytraFly.get() && Modules.get().get(ElytraFly.class) != null;
+    }
+
+    /**
+     * Turns on Meteor's ElytraFly for the cruise: no fireworks (its own firework autopilot is switched off too),
+     * and Vanilla mode if it was in Pitch40/Bounce, since those steer by themselves. Everything is put back afterwards.
+     */
+    private void efTakeOver() {
         ElytraFly ef = Modules.get().get(ElytraFly.class);
-        if (ef == null) return false;
-        ElytraFlightModes m = ef.flightMode.get();
-        if (m == ElytraFlightModes.Vanilla || m == ElytraFlightModes.Packet) return true;
-        if (!efWarned) {
-            warning("ElytraFly is in %s mode; set it to Vanilla or Packet to let Sky Builder steer it. Using rockets instead.", m);
-            efWarned = true;
+        if (!efSaved) {
+            efPrevFireworks = ef.useFireworks.get();
+            efPrevAutopilot = ef.autoPilot.get();
+            efPrevMode = ef.flightMode.get();
+            efSaved = true;
+            if (efPrevFireworks) ef.useFireworks.set(false);
+            if (efPrevAutopilot) ef.autoPilot.set(false);
+            if (efPrevMode != ElytraFlightModes.Vanilla && efPrevMode != ElytraFlightModes.Packet) ef.flightMode.set(ElytraFlightModes.Vanilla);
         }
-        return false;
+        if (!ef.isActive()) { ef.toggle(); efOurs = true; }
     }
 
     /** Lets go of the movement keys and turns ElytraFly back off if we turned it on. */
@@ -1157,10 +1166,18 @@ public class SkyBuilder extends Module {
             mc.options.sneakKey.setPressed(false);
             keysHeld = false;
         }
+        ElytraFly ef = (efOurs || efSaved) ? Modules.get().get(ElytraFly.class) : null;
         if (efOurs) {
-            ElytraFly ef = Modules.get().get(ElytraFly.class);
             if (ef != null && ef.isActive()) ef.toggle();
             efOurs = false;
+        }
+        if (efSaved) {
+            if (ef != null) {
+                if (ef.useFireworks.get() != efPrevFireworks) ef.useFireworks.set(efPrevFireworks);
+                if (ef.autoPilot.get() != efPrevAutopilot) ef.autoPilot.set(efPrevAutopilot);
+                if (ef.flightMode.get() != efPrevMode) ef.flightMode.set(efPrevMode);
+            }
+            efSaved = false;
         }
     }
 
@@ -1276,7 +1293,7 @@ public class SkyBuilder extends Module {
         }
         // Flight supplies
         if (travel.get() == Travel.Elytra) {
-            topUp(Items.FIREWORK_ROCKET, rocketReserve.get());
+            if (!efUsable()) topUp(Items.FIREWORK_ROCKET, rocketReserve.get());
             if (autoMend.get()) topUp(Items.EXPERIENCE_BOTTLE, xpReserve.get());
         }
         needed.values().removeIf(v -> v <= 0);
