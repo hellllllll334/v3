@@ -120,6 +120,12 @@ public class SkyBuilder extends Module {
         .defaultValue(false)
         .build());
 
+    private final Setting<Boolean> bottomUp = sgGeneral.add(new BoolSetting.Builder()
+        .name("bottom-up")
+        .description("Build strictly one layer at a time from the bottom. When a layer needs blocks you don't have, it gets the shulkers with those blocks before moving up.")
+        .defaultValue(true)
+        .build());
+
     private final Setting<Boolean> repairBroken = sgGeneral.add(new BoolSetting.Builder()
         .name("fix-broken-blocks")
         .description("Re-check finished blocks near you every second and replace any that were broken (griefers, creepers).")
@@ -304,7 +310,7 @@ public class SkyBuilder extends Module {
     private int cursor, placed, ticks, stateTicks, cursorStuck, pass, scanIdx;
     private int failedRefills, boxesThisTrip, shulkersBefore, lastPathTick, lastWarnTick = -10000;
     private boolean movedThisTick, brokeThisTick;
-    private int maxSchematicY, recheckAt;
+    private int maxSchematicY, recheckAt, sweepY = Integer.MIN_VALUE; // sweepY: layer being built (schematic y)
     private final List<ItemStack> personalBoxes = new ArrayList<>(); // shulkers you carried before the trip: never deposited
     private ItemStack takenBox = ItemStack.EMPTY;
     private boolean warnedChestFull;
@@ -626,6 +632,8 @@ public class SkyBuilder extends Module {
                         retryAt[i] = 0;
                     }
                     if (retryAt[i] > ticks) continue;
+                    // Bottom-up: nothing above the layer being built
+                    if (bottomUp.get() && sweepY != Integer.MIN_VALUE && schem.y[i] > sweepY) continue;
                     if (eye.squaredDistanceTo(mpos.getX() + 0.5, mpos.getY() + 0.5, mpos.getZ() + 0.5) > r * r) continue;
 
                     BlockState ws = mc.world.getBlockState(mpos);
@@ -706,10 +714,20 @@ public class SkyBuilder extends Module {
     private int advanceCursor() {
         // Checks a capped number of blocks per tick so huge builds stay smooth
         int checks = 0;
+        if (cursor == 0) sweepY = Integer.MIN_VALUE;
         while (cursor < schem.size) {
             if (checks++ >= 4096) return WAIT;
             int c = cursor;
             if (done[c] || retryAt[c] == SKIP) { cursor++; continue; }
+            if (bottomUp.get()) {
+                if (sweepY == Integer.MIN_VALUE) sweepY = schem.y[c];
+                else if (schem.y[c] > sweepY) {
+                    // Reached the next layer: if this one is missing blocks, fetch them first
+                    if (!missingItems.isEmpty()) return END;
+                    sweepY = schem.y[c];
+                    if (debug.get()) info("[debug] layer done, building y=%d", base.getY() + sweepY);
+                }
+            }
             BlockPos p = worldPos(c);
             if (!mc.world.isChunkLoaded(p.getX() >> 4, p.getZ() >> 4)) {
                 // Unloaded: travel towards it so it loads, but don't treat it as missing

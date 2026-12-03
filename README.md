@@ -31,6 +31,7 @@ Supported formats: `.litematic`, `.schem` / `.schm` (WorldEdit / Sponge v2 and v
 8. Turn the module on. The module list shows its progress, for example `1520/8000 building`.
 
 ## Other useful settings
+- **bottom-up** (on): builds strictly one layer at a time from the bottom. When the layer it's on needs blocks you don't have, it goes to the chest and takes the shulkers holding those blocks (and every block the build uses that's in them), finishes the layer, then moves up. Blocks that can't be placed or aren't in any shulker are skipped so it never stops for good.
 - **edge-guard** (on): while walking it checks the ground ahead before every step and stops at any drop of 2+ blocks (unbuilt floors, holes, the edge of the build), like sneaking does. Normal 1-block steps down are still allowed.
 - **baritone-no-drops** (on): while it runs, Baritone won't drop more than 1 block, and no parkour jumps over gaps, so it doesn't fall into holes it can't climb out of. If it still gets stuck in a hole, it flies straight up out of it with the elytra.
 - **max-distance** (1000): it refuses to start if the build is further than this, and never travels further. If you see "origin is 0, 0, 0" or "the build is ... blocks away", the Litematica placement wasn't found (save the schematic and place it in Litematica) or the origin setting is wrong.
