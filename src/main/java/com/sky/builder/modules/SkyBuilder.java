@@ -256,6 +256,12 @@ public class SkyBuilder extends Module {
         .defaultValue(BlockPos.ORIGIN)
         .build());
 
+    private final Setting<Boolean> useAllFirst = sgRefill.add(new BoolSetting.Builder()
+        .name("use-everything-first")
+        .description("Place every block you're carrying before going to the chest (keeps building the layers above while a lower one waits for blocks). Off = finish each layer before moving up.")
+        .defaultValue(true)
+        .build());
+
     private final Setting<Boolean> chestFirst = sgRefill.add(new BoolSetting.Builder()
         .name("start-at-chest")
         .description("On start, go to the supply chest first, unpack a shulker, then build with whatever was in it.")
@@ -340,6 +346,7 @@ public class SkyBuilder extends Module {
     private double efBestHoriz, efBestY;
     private int efProgressTick;
     private Vec3d lastPos;
+    private int pathFails;
     private int stillTicks, unstuckTries, escapeY = Integer.MIN_VALUE;
     private Object savedFallHeight, savedParkour;
 
@@ -723,7 +730,7 @@ public class SkyBuilder extends Module {
                 if (sweepY == Integer.MIN_VALUE) sweepY = schem.y[c];
                 else if (schem.y[c] > sweepY) {
                     // Reached the next layer: if this one is missing blocks, fetch them first
-                    if (!missingItems.isEmpty()) return END;
+                    if (!missingItems.isEmpty() && !useAllFirst.get()) return END;
                     sweepY = schem.y[c];
                     if (debug.get()) info("[debug] layer done, building y=%d", base.getY() + sweepY);
                 }
@@ -983,8 +990,17 @@ public class SkyBuilder extends Module {
         if (pos.equals(goal)) {
             if (pathing && PathManagers.get().isPathing()) return;
             if (ticks - lastPathTick < 40) return; // path failed or ended: don't spam Baritone
-        }
+            // Baritone keeps giving up on this spot (e.g. landed somewhere it can't walk out of): fly
+            if (++pathFails >= 3 && canFly()) {
+                if (debug.get()) info("[debug] can't walk to %s, flying there", pos.toShortString());
+                pathFails = 0;
+                stopBaritone();
+                startFlight(pos);
+                return;
+            }
+        } else pathFails = 0;
         if ("none".equals(PathManagers.get().getName())) {
+            if (canFly() && horizontalDist(pos) > 3) { startFlight(pos); return; }
             if (ticks - lastWarnTick > 400) {
                 warning("Install Baritone so the builder can walk, or move closer yourself.");
                 lastWarnTick = ticks;
