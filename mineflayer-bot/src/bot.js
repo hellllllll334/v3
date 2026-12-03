@@ -27,6 +27,8 @@ const DEFAULTS = {
   rotation: 0,
   mirror: 'none',
   supplyChest: { x: 0, y: 0, z: 0 },
+  xpChest: { x: 0, y: 0, z: 0 },
+  xpRefillBelow: 16,
   maxDistance: 1000,
   startAtChest: true,
   reach: 4.5,

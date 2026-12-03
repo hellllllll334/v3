@@ -279,6 +279,11 @@ class Builder {
         try { await bot.equip(food, 'hand'); await bot.consume() } catch (e) {}
       }
     }
+    // Running low on XP bottles: top up from the XP chest (at most once a minute)
+    if (this.xpChestPos() && this.count('experience_bottle') < this.cfg.xpRefillBelow &&
+        Date.now() - (this.lastXpTrip || 0) > 60000) {
+      try { await this.fetchXp() } catch (e) { this.log(`XP chest: ${e.message}`) }
+    }
     // Elytra: mend with XP bottles, or swap to a spare
     const left = this.elytraLeft()
     if (left > 0 && left < this.cfg.mendBelow && this.count('experience_bottle') > 0) {
@@ -325,11 +330,44 @@ class Builder {
     return m
   }
 
-  async openChest () {
-    const chest = this.bot.blockAt(this.chestPos())
-    if (!chest) throw new Error('supply chest is not loaded')
-    if (!/chest|barrel/.test(chest.name)) throw new Error(`supplyChest ${this.chestPos()} is ${chest.name}, not a chest`)
+  async openChest (pos = this.chestPos(), what = 'supplyChest') {
+    const chest = this.bot.blockAt(pos)
+    if (!chest) throw new Error(`${what} is not loaded`)
+    if (!/chest|barrel/.test(chest.name)) throw new Error(`${what} ${pos} is ${chest.name}, not a chest`)
     return this.bot.openContainer(chest)
+  }
+
+  xpChestPos () {
+    const c = this.cfg.xpChest
+    if (!c || (c.x === 0 && c.y === 0 && c.z === 0)) return null
+    return new Vec3(c.x, c.y, c.z)
+  }
+
+  /** Fly to the XP chest and take XP bottles (and food if short), then come back to work. */
+  async fetchXp () {
+    const pos = this.xpChestPos()
+    if (!pos) return false
+    this.lastXpTrip = Date.now()
+    const bot = this.bot
+    this.log('Getting XP bottles from the XP chest...')
+    await this.hover.flyTo(pos.offset(0.5, 1.6, 0.5), 1.0)
+    this.hover.hold()
+    const win = await this.openChest(pos, 'xpChest')
+    const extras = this.extrasNeeded()
+    let took = 0
+    for (const it of win.containerItems()) {
+      if (bot.inventory.emptySlotCount() <= this.cfg.keepFreeSlots) break
+      const want = it.name === 'experience_bottle'
+        ? this.count('experience_bottle') < this.cfg.xpReserve
+        : (extras.get(it.name) || 0) > 0 && it.name !== 'elytra'
+      if (!want) continue
+      await bot.clickWindow(it.slot, 0, 1)
+      took += it.count
+      await sleep(150)
+    }
+    win.close()
+    this.log(took > 0 ? `Took ${took} items from the XP chest (${this.count('experience_bottle')} XP bottles now).` : 'The XP chest is empty!')
+    return took > 0
   }
 
   // Shift-click shulkers from the bot's inventory part of the window into the chest

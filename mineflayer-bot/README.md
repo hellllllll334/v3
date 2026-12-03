@@ -10,6 +10,7 @@ A bot account that builds your schematic on 6b6t on its own. It hovers with an e
    - `schematic`: the file name in the `schematics` folder.
    - `origin`: the Litematica placement origin. It's already set to your Santa's Workshop placement (-18174700, 85, 26407100).
    - `supplyChest`: the chest with the shulkers. It's already set to your chest (-18174478, 102, 26407310).
+   - `xpChest`: a chest with loose **XP bottles** (and food). Put its coordinates here. When the bot drops below `xpRefillBelow` (16) bottles it flies there, takes bottles up to `xpReserve` (64) plus food if it's short, and goes back to building. Leave it at 0, 0, 0 if XP is kept in the supply chest instead.
 4. Double-click **start.bat**. The first run installs Mineflayer (needs internet), then the bot connects.
 
 ## What the bot needs

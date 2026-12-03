@@ -13,6 +13,8 @@
   "mirror": "none",
 
   "supplyChest": { "x": -18174478, "y": 102, "z": 26407310 },
+  "xpChest": { "x": 0, "y": 0, "z": 0 },
+  "xpRefillBelow": 16,
   "maxDistance": 1000,
   "startAtChest": true,
 
