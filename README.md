@@ -1,6 +1,6 @@
 # Sky Builder (Meteor addon, Minecraft 1.21.11)
 
-Prints Litematica schematics from inside your own client. When it runs out of a block it walks to your supply chest, checks what's in each shulker, takes the best one, unpacks what it needs, breaks the box and puts it back.
+Prints Litematica schematics from inside your own client. When it runs out of a block it first builds everything else it has items for, then makes one trip to your supply chest: it checks what's in each shulker, unpacks the best ones (up to `shulkers-per-trip`), picks each box back up and puts it back.
 
 ## Mods you need (in `.minecraft/mods`)
 - Fabric Loader for 1.21.11
@@ -24,11 +24,16 @@ Supported formats: `.litematic`, `.schem` / `.schm` (WorldEdit / Sponge v2 and v
 1. In Meteor's GUI, open the **Sky Builder** category and the **sky-builder** module.
 2. Either load the schematic in Litematica and place it where you want it (**use-litematica-placement** is on by default), or set **schematic** to your file name (for example `christmas.schem`, or just `christmas`) and set **origin** / turn on **origin-at-player**.
 3. On start it scans the area and counts blocks that are already built, so it carries on where you left off.
-4. Set **supply-chest** to the chest holding your shulkers.
+4. Set **supply-chest** to the chest holding your shulkers, or just look at the chest (or a barrel / ender chest) when you turn the module on and it's set for you.
 5. If you use Baritone, type `#allowBreak false` and `#allowPlace false` in chat once, so Baritone doesn't dig or bridge through your build.
 6. Turn on Meteor's **AutoEat** so it eats apples while it builds.
 7. **Elytra:** with **travel-mode = Elytra** (the default), wear an elytra and carry firework rockets. Trips longer than **elytra-min-distance** are flown at **cruise-height** above the build, and shorter ones are walked with Baritone. Each refill also tops up rockets and XP bottles from the shulkers. With **auto-mend** on, it throws XP bottles at its feet to repair a Mending elytra when it gets low.
 8. Turn the module on. The module list shows its progress, for example `1520/8000 building`.
+
+## Other useful settings
+- **fix-broken-blocks** (on): re-checks finished blocks near you every second and rebuilds any that got broken.
+- **break-wrong-blocks** (off): mines blocks sitting where the build needs something else. Never touches the supply chest.
+- **shulkers-per-trip** (4): how many boxes to unpack per chest trip.
 
 ## Why it doesn't lag
 - The schematic loads on a background thread, so even huge builds don't freeze the game.
@@ -42,5 +47,6 @@ Supported formats: `.litematic`, `.schem` / `.schm` (WorldEdit / Sponge v2 and v
 - Elytra flight is simple autopilot (rockets plus pitch control), not pathfinding. Make sure the area above your build and chest is open sky. In the Nether or under a roof, use travel-mode Walk.
 - Litematica sub-regions you've moved by hand inside a placement aren't followed. Only the main placement's origin, rotation and mirror are used.
 - With air-place off, every block needs something next to it. Blocks it can't place get retried on later passes. After 3 passes it stops and tells you how many are left.
-- Facing is best effort. Stairs, doors, gates, beds and most "front-facing" blocks (furnaces, pumpkins, etc.) should come out right. Rails, redstone and anvils may need fixing by hand.
-- Wrong blocks already sitting where the build goes are left alone.
+- Facing is best effort. Stairs (including upside-down), slabs (top and bottom), logs and pillars, doors, gates, beds and most "front-facing" blocks (furnaces, pumpkins, etc.) should come out right. Rails, redstone and anvils may need fixing by hand.
+- Wrong blocks already sitting where the build goes are left alone unless **break-wrong-blocks** is on.
+- Top slabs, upside-down stairs and log/pillar direction are placed correctly when there's a block to click on the right side.

@@ -15,6 +15,7 @@ import meteordevelopment.meteorclient.utils.player.Rotations;
 import meteordevelopment.meteorclient.utils.world.BlockUtils;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.block.*;
+import net.minecraft.block.enums.BlockHalf;
 import net.minecraft.block.enums.SlabType;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EquipmentSlot;
@@ -32,6 +33,7 @@ import net.minecraft.util.BlockMirror;
 import net.minecraft.util.BlockRotation;
 import net.minecraft.util.Hand;
 import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.MathHelper;
@@ -39,10 +41,9 @@ import net.minecraft.util.math.Vec3d;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Arrays;
-import java.util.HashMap;
-import java.util.Map;
+import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.stream.Collectors;
 
 /**
  * Litematica-style printer that refills from shulker boxes stored in a chest.
@@ -53,11 +54,17 @@ import java.util.concurrent.CompletableFuture;
  *  - each tick only looks at blocks within reach (hash lookup, no full scans)
  *  - placements and inventory clicks per tick are capped
  *  - blocks that were just placed are not re-sent while the server confirms them
+ *
+ * Refills are batched: blocks whose item has run out are skipped while everything
+ * else gets built, then one trip to the chest unpacks several shulkers at once.
  */
 public class SkyBuilder extends Module {
     private enum State { LOADING, SCANNING, BUILDING, GOTO_CHEST, OPEN_CHEST, PLACE_BOX, OPEN_BOX, LOOT_BOX, BREAK_BOX, COLLECT, RETURN_CHEST, DEPOSIT, DONE, STUCK }
     public enum Travel { Walk, Elytra }
     private enum Flight { NONE, TAKEOFF, CRUISE, LAND }
+
+    private static final int SKIP = Integer.MAX_VALUE;
+    private static final int WAIT = 0, READY = 1, END = 2;
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
     private final SettingGroup sgPlace = settings.createGroup("Placing");
@@ -96,6 +103,12 @@ public class SkyBuilder extends Module {
         .defaultValue(false)
         .build());
 
+    private final Setting<Boolean> repairBroken = sgGeneral.add(new BoolSetting.Builder()
+        .name("fix-broken-blocks")
+        .description("Re-check finished blocks near you every second and replace any that were broken (griefers, creepers).")
+        .defaultValue(true)
+        .build());
+
     private final Setting<Integer> scanPerTick = sgGeneral.add(new IntSetting.Builder()
         .name("scan-per-tick")
         .description("Blocks checked per tick in the start-up scan that finds what's already built.")
@@ -124,6 +137,12 @@ public class SkyBuilder extends Module {
     private final Setting<Boolean> airPlace = sgPlace.add(new BoolSetting.Builder()
         .name("air-place")
         .description("Place blocks with nothing next to them. Usually doesn't work on 6b6t.")
+        .defaultValue(false)
+        .build());
+
+    private final Setting<Boolean> breakWrong = sgPlace.add(new BoolSetting.Builder()
+        .name("break-wrong-blocks")
+        .description("Mine blocks that are in the way of the build (wrong block where the schematic wants something else). Never touches the supply chest.")
         .defaultValue(false)
         .build());
 
@@ -191,8 +210,14 @@ public class SkyBuilder extends Module {
     // Refill
     private final Setting<BlockPos> chest = sgRefill.add(new BlockPosSetting.Builder()
         .name("supply-chest")
-        .description("Chest holding the shulker boxes.")
+        .description("Chest, barrel or ender chest holding the shulker boxes. If left at 0,0,0, look at the chest when you turn the module on and it's set for you.")
         .defaultValue(BlockPos.ORIGIN)
+        .build());
+
+    private final Setting<Integer> maxBoxes = sgRefill.add(new IntSetting.Builder()
+        .name("shulkers-per-trip")
+        .description("Most shulkers to unpack on one trip to the chest. More = fewer trips.")
+        .defaultValue(4).range(1, 27).sliderRange(1, 10)
         .build());
 
     private final Setting<Integer> keepFree = sgRefill.add(new IntSetting.Builder()
@@ -227,16 +252,20 @@ public class SkyBuilder extends Module {
     private BlockPos base;
     private final Long2IntOpenHashMap index = new Long2IntOpenHashMap();
     private boolean[] done;
-    private int[] retryAt;       // tick before which a block isn't re-sent
+    private int[] retryAt;       // tick before which a block isn't re-sent (SKIP = skipped this pass)
     private int cursor, placed, ticks, stateTicks, cursorStuck, pass, scanIdx;
-    private Item missing;
-    private int failedRefills;
-    private boolean movedThisTick;
+    private int failedRefills, boxesThisTrip, shulkersBefore, lastPathTick, lastWarnTick = -10000;
+    private boolean movedThisTick, brokeThisTick;
+    private int maxSchematicY;
 
     private final Map<Item, Integer> needed = new HashMap<>();
+    private final Map<Item, Integer> invCache = new HashMap<>();
+    private final Set<Item> missingItems = new LinkedHashSet<>();  // ran out this sweep
+    private final Set<Item> refillFor = new LinkedHashSet<>();     // what the current trip is for
+    private final Set<Item> unavailable = new LinkedHashSet<>();   // not in any shulker in the chest
     private BlockPos boxPos;
     private boolean pathing;
-    private BlockPos goal;
+    private BlockPos goal, standFor, standSpot;
     private final BlockPos.Mutable mpos = new BlockPos.Mutable();
 
     // elytra
@@ -244,6 +273,8 @@ public class SkyBuilder extends Module {
     private BlockPos flyTarget;
     private int flyTicks, rocketCd, cruiseY, elytraBlockedUntil;
     private boolean warnedNoRockets, mending;
+
+    private record Placement(BlockPos neighbour, Direction face, Vec3d hit) {}
 
     public SkyBuilder() {
         super(SkyBuilderAddon.CATEGORY, "sky-builder", "Prints Litematica schematics and refills from shulkers in a chest.");
@@ -256,6 +287,19 @@ public class SkyBuilder extends Module {
             error("Join a world first.");
             toggle();
             return;
+        }
+
+        // Supply chest not set: use the container you're looking at
+        if (chest.get().equals(BlockPos.ORIGIN) && mc.crosshairTarget != null
+            && mc.crosshairTarget.getType() == HitResult.Type.BLOCK && mc.crosshairTarget instanceof BlockHitResult bhr) {
+            Block b = mc.world.getBlockState(bhr.getBlockPos()).getBlock();
+            if (b instanceof ChestBlock || b instanceof BarrelBlock || b instanceof EnderChestBlock) {
+                chest.set(bhr.getBlockPos());
+                info("Supply chest set to %s.", bhr.getBlockPos().toShortString());
+            }
+        }
+        if (chest.get().equals(BlockPos.ORIGIN)) {
+            warning("No supply chest set. It will build with what you carry. Look at your chest and re-enable to set it.");
         }
 
         Path path = null;
@@ -306,10 +350,16 @@ public class SkyBuilder extends Module {
             try { return Schematic.load(fPath, fMirror, fRotation); }
             catch (Exception e) { throw new RuntimeException(e); }
         }).whenComplete((s, err) -> mc.execute(() -> {
-            if (!isActive()) return;
+            if (!isActive() || mc.player == null) return;
             if (err != null) {
-                Throwable cause = err.getCause() != null ? err.getCause() : err;
+                Throwable cause = err;
+                while (cause.getCause() != null) cause = cause.getCause();
                 error("Couldn't read schematic: %s", cause.getMessage());
+                toggle();
+                return;
+            }
+            if (s.size == 0) {
+                error("The schematic has no placeable blocks.");
                 toggle();
                 return;
             }
@@ -319,7 +369,7 @@ public class SkyBuilder extends Module {
 
     @Override
     public void onDeactivate() {
-        stopPath();
+        if (mc.player != null) stopPath(); else stopBaritone();
         flight = Flight.NONE; // vanilla gliding takes over, the player keeps control
         schem = null;
         index.clear();
@@ -329,11 +379,16 @@ public class SkyBuilder extends Module {
         state = State.LOADING;
         schem = null;
         index.clear();
-        cursor = placed = ticks = stateTicks = cursorStuck = pass = failedRefills = scanIdx = 0;
-        missing = null;
+        cursor = placed = ticks = stateTicks = cursorStuck = pass = failedRefills = scanIdx = boxesThisTrip = 0;
+        lastPathTick = 0;
+        lastWarnTick = -10000;
+        missingItems.clear();
+        refillFor.clear();
+        unavailable.clear();
+        needed.clear();
         boxPos = null;
         pathing = false;
-        goal = null;
+        goal = standFor = standSpot = null;
         flight = Flight.NONE;
         flyTarget = null;
         elytraBlockedUntil = 0;
@@ -346,9 +401,12 @@ public class SkyBuilder extends Module {
         retryAt = new int[s.size];
         index.defaultReturnValue(-1);
         index.ensureCapacity(s.size);
+        int maxY = 0;
         for (int i = 0; i < s.size; i++) {
             index.put(BlockPos.asLong(base.getX() + s.x[i], base.getY() + s.y[i], base.getZ() + s.z[i]), i);
+            maxY = Math.max(maxY, s.y[i]);
         }
+        maxSchematicY = maxY;
         info("Loaded %s: %d blocks at %s. Scanning what's already built...", s.name, s.size, base.toShortString());
         setState(State.SCANNING);
     }
@@ -356,7 +414,8 @@ public class SkyBuilder extends Module {
     @Override
     public String getInfoString() {
         if (schem == null) return state.name().toLowerCase();
-        String s = placed + "/" + schem.size + " " + state.name().toLowerCase();
+        int pct = (int) (100L * placed / Math.max(1, schem.size));
+        String s = placed + "/" + schem.size + " (" + pct + "%) " + state.name().toLowerCase().replace('_', ' ');
         return flight != Flight.NONE ? s + " (flying)" : s;
     }
 
@@ -371,6 +430,8 @@ public class SkyBuilder extends Module {
         if (mc.player == null || mc.world == null || schem == null) return;
         ticks++;
         movedThisTick = false;
+        brokeThisTick = false;
+        invCache.clear();
 
         // While flying, the elytra controller has full control
         if (tickElytra()) return;
@@ -391,14 +452,30 @@ public class SkyBuilder extends Module {
             default -> {}
         }
 
-        // Safety: never hang in a refill step forever (but don't cut off a long walk)
+        // Safety: never hang in a refill step forever (but don't cut off a long trip)
         boolean refillStep = state != State.BUILDING && state != State.SCANNING && state != State.DONE
             && state != State.STUCK && state != State.LOADING;
-        if (refillStep && stateTicks > 400 && !isTravelling()) {
-            warning("Refill step %s timed out, going back to building.", state);
-            if (mc.currentScreen != null) mc.player.closeHandledScreen();
-            stopPath();
-            setState(State.BUILDING);
+        if (refillStep && stateTicks > 400 && !isTravelling()) onRefillTimeout();
+    }
+
+    private void onRefillTimeout() {
+        warning("Refill step '%s' timed out.", state.name().toLowerCase().replace('_', ' '));
+        if (mc.currentScreen != null) mc.player.closeHandledScreen();
+        stopPath();
+        boolean boxOut = boxPos != null && mc.world.getBlockState(boxPos).getBlock() instanceof ShulkerBoxBlock;
+        switch (state) {
+            // Never leave a shulker sitting on the ground
+            case PLACE_BOX, OPEN_BOX, LOOT_BOX -> {
+                if (boxOut) toBreakBox();
+                else if (shulkerCount() > 0) setState(State.RETURN_CHEST);
+                else finishTrip();
+            }
+            case BREAK_BOX -> {
+                error("Couldn't break the shulker at %s. Pick it up yourself, then toggle the module.", boxPos.toShortString());
+                setState(State.STUCK);
+            }
+            case COLLECT -> setState(State.RETURN_CHEST);
+            default -> finishTrip();
         }
     }
 
@@ -421,7 +498,6 @@ public class SkyBuilder extends Module {
     // ============================ BUILDING ===============================
     private void tickBuild() {
         if (mc.currentScreen != null) return;
-        missing = null;
 
         if (tickMend()) return;
 
@@ -431,14 +507,24 @@ public class SkyBuilder extends Module {
         int bx = mc.player.getBlockX(), by = (int) Math.floor(eye.y), bz = mc.player.getBlockZ();
         int budget = rotate.get() ? 1 : placesPerTick.get();
         boolean placedAny = false;
+        boolean recheck = repairBroken.get() && ticks % 20 == 0;
 
         // Only blocks within reach: (2r+1)^3 hash lookups, cheap every tick
         for (int dy = -ri; dy <= ri && budget > 0; dy++) {
             for (int dx = -ri; dx <= ri && budget > 0; dx++) {
                 for (int dz = -ri; dz <= ri && budget > 0; dz++) {
                     int i = index.get(BlockPos.asLong(bx + dx, by + dy, bz + dz));
-                    if (i < 0 || done[i] || retryAt[i] > ticks) continue;
+                    if (i < 0) continue;
                     mpos.set(bx + dx, by + dy, bz + dz);
+
+                    if (done[i]) {
+                        if (!recheck) continue;
+                        if (matches(mc.world.getBlockState(mpos), schem.state[i])) continue;
+                        done[i] = false;  // it was broken: build it again
+                        placed--;
+                        retryAt[i] = 0;
+                    }
+                    if (retryAt[i] > ticks) continue;
                     if (eye.squaredDistanceTo(mpos.getX() + 0.5, mpos.getY() + 0.5, mpos.getZ() + 0.5) > r * r) continue;
 
                     BlockState ws = mc.world.getBlockState(mpos);
@@ -452,37 +538,35 @@ public class SkyBuilder extends Module {
             }
         }
 
-        boolean ready = advanceCursor();
-        if (cursor >= schem.size) {
+        int status = advanceCursor();
+        if (status == END) {
+            if (!missingItems.isEmpty()) {
+                // Everything we have items for is built (or out of reach): go get the rest
+                cursor = 0;
+                startRefill();
+                return;
+            }
             if (finishPass()) return;
-            ready = advanceCursor(); // new pass starts at 0, skip finished blocks again
-            if (cursor >= schem.size) return;
+            return;
         }
 
         if (placedAny) { cursorStuck = 0; return; }
         // Cursor hasn't reached an unfinished, loaded block yet (check cap hit / chunk not loaded)
-        if (!ready) return;
+        if (status != READY) return;
 
-        // Nothing to place around us: deal with the next unfinished block
+        // Nothing to place around us: go to the next unfinished block
         int c = cursor;
-        Item item = schem.item[c];
-        if (InvUtils.find(item).count() <= 0) {
-            missing = item;
-            startRefill();
-            return;
-        }
-
         BlockPos target = worldPos(c);
         double d = eye.squaredDistanceTo(Vec3d.ofCenter(target));
         if (d > (r - 0.5) * (r - 0.5)) {
-            if (walk.get()) pathTo(target);
+            if (walk.get()) pathToBuild(target);
             return;
         }
         stopPath();
 
         // In reach but can't be placed (no support / entity in the way)
         if (++cursorStuck > 40) {
-            retryAt[c] = Integer.MAX_VALUE; // skip until next pass
+            retryAt[c] = SKIP; // skip until next pass
             cursorStuck = 0;
         }
     }
@@ -498,33 +582,43 @@ public class SkyBuilder extends Module {
             return true;
         }
         if (++pass > 3) {
-            warning("%d blocks couldn't be placed (nothing to place against or blocked).", left);
+            String extra = unavailable.isEmpty() ? "" : " Not in any shulker in the chest: " + names(unavailable) + ".";
+            warning("%d blocks couldn't be placed (nothing to place against, blocked, or no items).%s Toggle the module to retry.", left, extra);
             setState(State.STUCK);
             stopPath();
             return true;
         }
         // Retry skipped blocks
-        for (int i = 0; i < schem.size; i++) if (retryAt[i] == Integer.MAX_VALUE) retryAt[i] = 0;
+        for (int i = 0; i < schem.size; i++) if (retryAt[i] == SKIP) retryAt[i] = 0;
         cursor = 0;
         return false;
     }
 
-    /** Returns true when the cursor is on an unfinished block in a loaded chunk. */
-    private boolean advanceCursor() {
-        // Checks a few blocks per tick so huge builds stay smooth
+    /** WAIT: still searching / travelling. READY: cursor is on a placeable block. END: reached the end of the list. */
+    private int advanceCursor() {
+        // Checks a capped number of blocks per tick so huge builds stay smooth
         int checks = 0;
-        while (cursor < schem.size && checks++ < 64) {
-            if (done[cursor] || retryAt[cursor] == Integer.MAX_VALUE) { cursor++; continue; }
-            BlockPos p = worldPos(cursor);
+        while (cursor < schem.size) {
+            if (checks++ >= 1024) return WAIT;
+            int c = cursor;
+            if (done[c] || retryAt[c] == SKIP) { cursor++; continue; }
+            BlockPos p = worldPos(c);
             if (!mc.world.isChunkLoaded(p.getX() >> 4, p.getZ() >> 4)) {
                 // Unloaded: travel towards it so it loads, but don't treat it as missing
-                if (walk.get()) pathTo(p);
-                return false;
+                if (walk.get()) pathToBuild(p);
+                return WAIT;
             }
-            if (matches(mc.world.getBlockState(p), schem.state[cursor])) { markDone(cursor); cursor++; continue; }
-            return true;
+            if (matches(mc.world.getBlockState(p), schem.state[c])) { markDone(c); cursor++; continue; }
+            Item it = schem.item[c];
+            if (unavailable.contains(it)) { cursor++; continue; }
+            if (invCount(it) <= 0) { missingItems.add(it); cursor++; continue; }
+            return READY;
         }
-        return false;
+        return END;
+    }
+
+    private int invCount(Item item) {
+        return invCache.computeIfAbsent(item, k -> InvUtils.find(k).count());
     }
 
     private void markDone(int i) {
@@ -542,42 +636,128 @@ public class SkyBuilder extends Module {
         return true;
     }
 
+    // ============================ PLACING ================================
     private boolean tryPlace(int i, BlockPos pos, BlockState world) {
         BlockState target = schem.state[i];
         Item item = schem.item[i];
+        if (pos.equals(chest.get())) return false;
+
+        boolean secondSlab = Schematic.isDoubleSlab(target) && world.getBlock() == target.getBlock();
+
+        // Wrong block in the way
+        if (!secondSlab && !world.isReplaceable()) {
+            if (breakWrong.get() && !brokeThisTick && BlockUtils.canBreak(pos, world)) {
+                FindItemResult tool = InvUtils.findFastestTool(world);
+                if (tool.found() && tool.isHotbar()) InvUtils.swap(tool.slot(), false);
+                BlockUtils.breakBlock(pos, true);
+                brokeThisTick = true;
+                return true;
+            }
+            return false;
+        }
 
         FindItemResult hot = InvUtils.findInHotbar(item);
         if (!hot.found()) {
-            FindItemResult inv = InvUtils.find(item);
             // At most one inventory move per tick (they all target the same hotbar slot)
-            if (inv.found()) {
-                if (!movedThisTick) {
+            if (!movedThisTick && invCount(item) > 0) {
+                FindItemResult inv = InvUtils.find(item);
+                if (inv.found()) {
                     InvUtils.move().from(inv.slot()).toHotbar(hotbarSlot.get() - 1);
                     movedThisTick = true;
+                    invCache.clear();
                 }
-            } else missing = item;
+            }
             return false;
         }
 
         // Second half of a double slab: click the existing slab
-        if (Schematic.isDoubleSlab(target) && world.getBlock() == target.getBlock()) {
+        if (secondSlab) {
             boolean bottom = world.get(SlabBlock.TYPE) == SlabType.BOTTOM;
             Direction side = bottom ? Direction.UP : Direction.DOWN;
             Vec3d hit = Vec3d.ofCenter(pos).add(0, bottom ? 0.5 : -0.5, 0);
-            InvUtils.swap(hot.slot(), false);
-            BlockUtils.interact(new BlockHitResult(hit, side, pos, false), Hand.MAIN_HAND, true);
+            use(hot, new BlockHitResult(hit, side, pos, false), Rotations.getYaw(hit), Rotations.getPitch(hit), rotate.get());
             return true;
         }
 
-        if (!world.isReplaceable()) return false; // wrong block in the way, leave it
-        if (!airPlace.get() && BlockUtils.getPlaceSide(pos) == null) return false;
+        if (!BlockUtils.canPlaceBlock(pos, true, target.getBlock())) return false;
 
+        Placement pl = findPlacement(pos, target);
+        if (pl == null) {
+            if (!airPlace.get()) return false;
+            pl = new Placement(pos, Direction.UP, Vec3d.ofCenter(pos));
+        }
+
+        BlockHitResult bhr = new BlockHitResult(pl.hit(), pl.face(), pl.neighbour(), false);
         if (target.contains(Properties.HORIZONTAL_FACING)) {
-            double yaw = yawFor(target);
-            Rotations.rotate(yaw, 0, 60, () -> BlockUtils.place(pos, hot, false, 0, true, true, false));
-            return true;
+            use(hot, bhr, yawFor(target), Rotations.getPitch(pl.hit()), true);
+        } else {
+            use(hot, bhr, Rotations.getYaw(pl.hit()), Rotations.getPitch(pl.hit()), rotate.get());
         }
-        return BlockUtils.place(pos, hot, rotate.get(), 50, true, true, false);
+        return true;
+    }
+
+    /** Swaps to the item and clicks, optionally looking first. */
+    private void use(FindItemResult hot, BlockHitResult bhr, double yaw, double pitch, boolean look) {
+        Hand hand = hot.isOffhand() ? Hand.OFF_HAND : Hand.MAIN_HAND;
+        int slot = hot.slot();
+        Runnable click = () -> {
+            if (hand == Hand.MAIN_HAND) InvUtils.swap(slot, false);
+            BlockUtils.interact(bhr, hand, true);
+        };
+        if (look) Rotations.rotate(yaw, pitch, 50, click);
+        else click.run();
+    }
+
+    /**
+     * Picks the neighbour to click so the block comes out right:
+     * top/bottom slabs and upside-down stairs click the matching half,
+     * logs and pillars click along their axis.
+     */
+    private Placement findPlacement(BlockPos pos, BlockState target) {
+        Direction.Axis axis = target.contains(Properties.AXIS) ? target.get(Properties.AXIS) : null;
+        int half = 0; // 1 = top, -1 = bottom
+        if (target.getBlock() instanceof SlabBlock) {
+            SlabType t = target.get(SlabBlock.TYPE);
+            half = t == SlabType.TOP ? 1 : t == SlabType.BOTTOM ? -1 : 0;
+        } else if (target.contains(Properties.BLOCK_HALF) && !(target.getBlock() instanceof TrapdoorBlock)) {
+            half = target.get(Properties.BLOCK_HALF) == BlockHalf.TOP ? 1 : -1;
+        }
+
+        Placement p = findPlacement(pos, axis, half);
+        // No neighbour along the log's axis: place it anyway (wrong axis beats a hole)
+        if (p == null && axis != null) p = findPlacement(pos, null, half);
+        return p;
+    }
+
+    private Placement findPlacement(BlockPos pos, Direction.Axis axis, int half) {
+        Vec3d eye = mc.player.getEyePos();
+        double r = range.get();
+        Placement best = null;
+        double bestScore = -Double.MAX_VALUE;
+
+        for (Direction d : Direction.values()) {
+            if (axis != null && d.getAxis() != axis) continue;
+            if (half == 1 && d == Direction.DOWN) continue;  // top of the block below = bottom half
+            if (half == -1 && d == Direction.UP) continue;   // bottom of the block above = top half
+
+            BlockPos n = pos.offset(d);
+            BlockState ns = mc.world.getBlockState(n);
+            if (ns.isAir() || ns.isReplaceable() || !ns.getFluidState().isEmpty() || BlockUtils.isClickable(ns.getBlock())) continue;
+
+            Vec3d hit = Vec3d.ofCenter(pos).add(d.getOffsetX() * 0.5, d.getOffsetY() * 0.5, d.getOffsetZ() * 0.5);
+            if (d.getAxis() != Direction.Axis.Y && half != 0) hit = hit.add(0, half * 0.25, 0);
+            if (eye.squaredDistanceTo(hit) > r * r) continue;
+
+            // The clicked face points back at us (d's opposite); prefer faces we can actually see
+            Vec3d toEye = eye.subtract(hit);
+            double visible = -(toEye.x * d.getOffsetX() + toEye.y * d.getOffsetY() + toEye.z * d.getOffsetZ());
+            double score = (visible > 0 ? 1000 : 0) - toEye.lengthSquared();
+            if (score > bestScore) {
+                bestScore = score;
+                best = new Placement(n, d.getOpposite(), hit);
+            }
+        }
+        return best;
     }
 
     // Look direction that makes the block face the right way (best effort)
@@ -600,6 +780,54 @@ public class SkyBuilder extends Module {
         return flight != Flight.NONE || (pathing && PathManagers.get().isPathing());
     }
 
+    /** Walks to a spot that can reach the block instead of into the block's own space. */
+    private void pathToBuild(BlockPos target) {
+        boolean far = travel.get() == Travel.Elytra && horizontalDist(target) >= elytraMinDistance.get();
+        if (flight != Flight.NONE || far) { pathTo(target); return; }
+        if (!target.equals(standFor)) {
+            standFor = target;
+            standSpot = findStandSpot(target);
+        }
+        pathTo(standSpot != null ? standSpot : target);
+    }
+
+    private BlockPos findStandSpot(BlockPos target) {
+        double reach = range.get() - 0.5;
+        BlockPos best = null;
+        double bestD = Double.MAX_VALUE;
+        BlockPos.Mutable p = new BlockPos.Mutable();
+        for (int dy = -4; dy <= 1; dy++) {
+            for (int dx = -3; dx <= 3; dx++) {
+                for (int dz = -3; dz <= 3; dz++) {
+                    p.set(target.getX() + dx, target.getY() + dy, target.getZ() + dz);
+                    double ex = p.getX() + 0.5 - (target.getX() + 0.5);
+                    double ey = p.getY() + 1.62 - (target.getY() + 0.5);
+                    double ez = p.getZ() + 0.5 - (target.getZ() + 0.5);
+                    double dd = ex * ex + ey * ey + ez * ez;
+                    if (dd > reach * reach || dd < 2) continue;
+                    if (!standable(p)) continue;
+                    double fromMe = mc.player.squaredDistanceTo(p.getX() + 0.5, p.getY(), p.getZ() + 0.5);
+                    if (fromMe < bestD) { bestD = fromMe; best = p.toImmutable(); }
+                }
+            }
+        }
+        return best;
+    }
+
+    private boolean standable(BlockPos p) {
+        if (!passable(p) || !passable(p.up())) return false;
+        BlockPos below = p.down();
+        BlockState b = mc.world.getBlockState(below);
+        return !b.getCollisionShape(mc.world, below).isEmpty() && b.getFluidState().isEmpty();
+    }
+
+    private boolean passable(BlockPos p) {
+        int i = index.get(p.asLong());
+        if (i >= 0 && !done[i]) return false; // a block still has to go here
+        BlockState s = mc.world.getBlockState(p);
+        return s.getCollisionShape(mc.world, p).isEmpty() && s.getFluidState().isEmpty();
+    }
+
     private void pathTo(BlockPos pos) {
         // Already flying: retarget if the destination moved a lot
         if (flight != Flight.NONE) {
@@ -613,14 +841,21 @@ public class SkyBuilder extends Module {
             return;
         }
 
-        if (pathing && PathManagers.get().isPathing() && pos.equals(goal)) return;
+        if (pos.equals(goal)) {
+            if (pathing && PathManagers.get().isPathing()) return;
+            if (ticks - lastPathTick < 40) return; // path failed or ended: don't spam Baritone
+        }
         if ("none".equals(PathManagers.get().getName())) {
-            if (stateTicks % 200 == 1) warning("Install Baritone so the builder can walk, or move closer yourself.");
+            if (ticks - lastWarnTick > 400) {
+                warning("Install Baritone so the builder can walk, or move closer yourself.");
+                lastWarnTick = ticks;
+            }
             return;
         }
         PathManagers.get().moveTo(pos, false);
         pathing = true;
         goal = pos;
+        lastPathTick = ticks;
     }
 
     private void stopBaritone() {
@@ -661,15 +896,14 @@ public class SkyBuilder extends Module {
         if (travel.get() != Travel.Elytra || !walk.get()) return false;
         if (ticks < elytraBlockedUntil) return false;
         if (!wearingElytra()) {
-            if (stateTicks % 400 == 1) warning("Travel mode is Elytra but you aren't wearing one, walking instead.");
+            if (ticks - lastWarnTick > 400) { warning("Travel mode is Elytra but you aren't wearing one, walking instead."); lastWarnTick = ticks; }
             return false;
         }
         if (elytraDurability() <= minDurability.get()) {
-            if (stateTicks % 400 == 1) warning("Elytra durability too low to fly, walking instead.");
+            if (ticks - lastWarnTick > 400) { warning("Elytra durability too low to fly, walking instead."); lastWarnTick = ticks; }
             return false;
         }
-        if (mc.player.isTouchingWater() || mc.player.isInLava()) return false;
-        return true;
+        return !mc.player.isTouchingWater() && !mc.player.isInLava();
     }
 
     private void startFlight(BlockPos target) {
@@ -679,18 +913,7 @@ public class SkyBuilder extends Module {
         rocketCd = 0;
         cruiseY = Math.max(target.getY(), (int) mc.player.getY()) + cruiseHeight.get();
         // Keep cruising above the build so we don't fly into it
-        if (schem != null) cruiseY = Math.max(cruiseY, base.getY() + maxSchematicY() + 4);
-    }
-
-    private int maxSchematicYCache = Integer.MIN_VALUE;
-
-    private int maxSchematicY() {
-        if (maxSchematicYCache == Integer.MIN_VALUE) {
-            int m = 0;
-            for (int i = 0; i < schem.size; i++) m = Math.max(m, schem.y[i]);
-            maxSchematicYCache = m;
-        }
-        return maxSchematicYCache;
+        if (schem != null) cruiseY = Math.max(cruiseY, base.getY() + maxSchematicY + 4);
     }
 
     /** Runs the flight. Returns true while it has control of the player. */
@@ -704,7 +927,7 @@ public class SkyBuilder extends Module {
         boolean gliding = mc.player.isGliding();
 
         if (flight == Flight.TAKEOFF) {
-            if (!wearingElytra()) { flight = Flight.NONE; return false; }
+            if (!wearingElytra()) { endFlight(false); return false; }
             if (gliding) {
                 fireRocket();
                 flight = Flight.CRUISE;
@@ -716,7 +939,7 @@ public class SkyBuilder extends Module {
                 mc.getNetworkHandler().sendPacket(new ClientCommandC2SPacket(mc.player, ClientCommandC2SPacket.Mode.START_FALL_FLYING));
             }
             if (flyTicks > 100) {
-                warning("Elytra takeoff failed, walking for a while.");
+                warning("Elytra takeoff failed (roof above you?), walking for a while.");
                 endFlight(true);
                 return false;
             }
@@ -733,6 +956,7 @@ public class SkyBuilder extends Module {
             if (flyTicks % 5 == 0 && wearingElytra()) {
                 mc.getNetworkHandler().sendPacket(new ClientCommandC2SPacket(mc.player, ClientCommandC2SPacket.Mode.START_FALL_FLYING));
             }
+            if (flyTicks > 20 * 240) { endFlight(true); return false; }
             return true;
         }
 
@@ -741,10 +965,11 @@ public class SkyBuilder extends Module {
         double horiz = Math.sqrt(dx * dx + dz * dz);
         double height = mc.player.getY() - flyTarget.getY();
         float yaw = (float) (MathHelper.atan2(dz, dx) * 180 / Math.PI) - 90f;
+        Vec3d vel = mc.player.getVelocity();
 
         if (flight == Flight.CRUISE) {
             // Start descending once the target is within a comfortable glide
-            if (horiz < Math.max(8, height * 1.2) || elytraDurability() <= 5 || flyTicks > 20 * 180) {
+            if (horiz < Math.max(10, height * 1.5) || elytraDurability() <= 5 || flyTicks > 20 * 180) {
                 flight = Flight.LAND;
             } else {
                 double y = mc.player.getY();
@@ -753,7 +978,7 @@ public class SkyBuilder extends Module {
                 else if (y > cruiseY + 4) pitch = 15f;  // drop back down
                 else pitch = 0f;
 
-                double speed = mc.player.getVelocity().horizontalLength();
+                double speed = vel.horizontalLength();
                 if ((y < cruiseY - 2 || speed < 0.9) && rocketCd <= 0) fireRocket();
 
                 mc.player.setYaw(yaw);
@@ -762,9 +987,12 @@ public class SkyBuilder extends Module {
             }
         }
 
-        // LAND: glide at the target, steep enough to reach it, no rockets
+        // LAND: glide at the target without rockets. Gliding only resets fall damage while
+        // sinking slower than 0.5 blocks/tick, so pull up whenever we drop faster than that.
         float pitch = (float) Math.toDegrees(Math.atan2(Math.max(height, 0), Math.max(horiz, 0.1)));
-        pitch = MathHelper.clamp(pitch, 20f, 60f);
+        pitch = MathHelper.clamp(pitch, 10f, 40f);
+        if (vel.y < -0.45) pitch = -8f;
+        if (horiz < 2 && height > 3) pitch = vel.y < -0.45 ? -8f : 25f; // overhead: spiral down gently
         mc.player.setYaw(yaw);
         mc.player.setPitch(pitch);
         return true;
@@ -791,6 +1019,7 @@ public class SkyBuilder extends Module {
             }
             return;
         }
+        warnedNoRockets = false;
         if (hot.isOffhand()) {
             mc.interactionManager.interactItem(mc.player, Hand.OFF_HAND);
         } else {
@@ -842,13 +1071,28 @@ public class SkyBuilder extends Module {
     // ============================ REFILL =================================
     private void startRefill() {
         if (chest.get().equals(BlockPos.ORIGIN)) {
-            if (stateTicks % 200 == 1) warning("Out of %s and no supply chest is set.", itemName(missing));
+            if (ticks - lastWarnTick > 200) {
+                warning("Out of %s and no supply chest is set. Give me the items, or set supply-chest.", names(missingItems));
+                lastWarnTick = ticks;
+            }
+            missingItems.clear();
             return;
         }
-        // Count what the rest of the build needs (only done on refill, not every tick)
+        refillFor.clear();
+        refillFor.addAll(missingItems);
+        missingItems.clear();
+        computeNeeded();
+        boxesThisTrip = 0;
+        info("Refilling: out of %s.", names(refillFor));
+        stopPath();
+        setState(State.GOTO_CHEST);
+    }
+
+    // Everything the rest of the build needs, minus what we carry (only done on refill, not every tick)
+    private void computeNeeded() {
         needed.clear();
-        for (int i = cursor; i < schem.size; i++) {
-            if (!done[i]) needed.merge(schem.item[i], 1, Integer::sum);
+        for (int i = 0; i < schem.size; i++) {
+            if (!done[i]) needed.merge(schem.item[i], Schematic.isDoubleSlab(schem.state[i]) ? 2 : 1, Integer::sum);
         }
         for (Map.Entry<Item, Integer> e : needed.entrySet()) {
             e.setValue(Math.max(0, e.getValue() - InvUtils.find(e.getKey()).count()));
@@ -859,9 +1103,6 @@ public class SkyBuilder extends Module {
             if (autoMend.get()) topUp(Items.EXPERIENCE_BOTTLE, xpReserve.get());
         }
         needed.values().removeIf(v -> v <= 0);
-        info("Refilling (out of %s)...", itemName(missing));
-        stopPath();
-        setState(State.GOTO_CHEST);
     }
 
     private void topUp(Item item, int reserve) {
@@ -869,18 +1110,43 @@ public class SkyBuilder extends Module {
         if (want > 0) needed.merge(item, want, Integer::sum);
     }
 
+    private boolean stillNeeded() {
+        for (int v : needed.values()) if (v > 0) return true;
+        return false;
+    }
+
+    /** Ends a refill trip and goes back to building. */
+    private void finishTrip() {
+        boolean got = refillFor.isEmpty();
+        for (Item it : refillFor) {
+            if (unavailable.contains(it) || InvUtils.find(it).count() > 0) { got = true; break; }
+        }
+        failedRefills = got ? 0 : failedRefills + 1;
+        if (failedRefills >= 3) {
+            error("Refilling failed 3 times in a row (out of %s). Check the chest, then toggle the module.", names(refillFor));
+            setState(State.STUCK);
+            return;
+        }
+        boxPos = null;
+        cursor = 0;
+        cursorStuck = 0;
+        setState(State.BUILDING);
+    }
+
     private boolean nearChest() {
         return mc.player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(chest.get())) < 16;
     }
 
     private void openBlock(BlockPos pos) {
-        BlockUtils.interact(new BlockHitResult(Vec3d.ofCenter(pos), Direction.UP, pos, false), Hand.MAIN_HAND, true);
+        Vec3d hit = Vec3d.ofCenter(pos).add(0, 0.5, 0);
+        BlockHitResult bhr = new BlockHitResult(hit, Direction.UP, pos, false);
+        Rotations.rotate(Rotations.getYaw(hit), Rotations.getPitch(hit), 60, () -> BlockUtils.interact(bhr, Hand.MAIN_HAND, true));
     }
 
     private void tickGotoChest() {
         if (!nearChest()) { pathTo(chest.get()); return; }
         stopPath();
-        openBlock(chest.get());
+        if (chestHandler() == null) openBlock(chest.get());
         setState(state == State.RETURN_CHEST ? State.DEPOSIT : State.OPEN_CHEST);
     }
 
@@ -893,21 +1159,33 @@ public class SkyBuilder extends Module {
         return ((GenericContainerScreenHandler) h).getRows() * 9;
     }
 
-    private void tickOpenChest() {
-        ScreenHandler h = chestHandler();
-        if (h == null) { if (stateTicks == 40) openBlock(chest.get()); return; }
-        if (stateTicks < 6) return; // let the slots sync
-
+    /** Shift-clicks shulkers from our inventory into the open chest. Returns clicks used. */
+    private int depositShulkers(ScreenHandler h) {
         int clicks = 0;
         int n = containerSlots(h);
-
-        // Put back any shulkers still in our inventory first
         for (int s = n; s < h.slots.size() && clicks < clicksPerTick.get(); s++) {
             if (Utils.isShulker(h.getSlot(s).getStack().getItem())) { InvUtils.shiftClick().slotId(s); clicks++; }
         }
-        if (clicks > 0) return;
+        return clicks;
+    }
+
+    private void tickOpenChest() {
+        ScreenHandler h = chestHandler();
+        if (h == null) { if (stateTicks % 40 == 0) openBlock(chest.get()); return; }
+        if (stateTicks < 6) return; // let the slots sync
+
+        // Put back any shulkers still in our inventory first
+        if (depositShulkers(h) > 0) return;
+
+        if (freeSlots() <= keepFree.get()) {
+            warning("Inventory is full, can't unpack a shulker. Clear some slots.");
+            mc.player.closeHandledScreen();
+            finishTrip();
+            return;
+        }
 
         // Scan every shulker's contents and pick the best one
+        int n = containerSlots(h);
         int best = -1, bestScore = 0, boxes = 0;
         ItemStack[] contents = new ItemStack[27];
         for (int s = 0; s < n; s++) {
@@ -921,51 +1199,79 @@ public class SkyBuilder extends Module {
             for (ItemStack c : contents) {
                 if (c == null || c.isEmpty()) continue;
                 Integer need = needed.get(c.getItem());
-                if (need != null) score += Math.min(need, c.getCount());
-                if (c.getItem() == missing) hasMissing = true;
+                if (need == null || need <= 0) continue;
+                score += Math.min(need, c.getCount());
+                if (refillFor.contains(c.getItem())) hasMissing = true;
             }
-            if (hasMissing) score += 100000; // always grab the box with the block we're stuck on
+            if (hasMissing) score += 100000; // first grab the boxes with the blocks we ran out of
             if (score > bestScore) { bestScore = score; best = s; }
         }
 
         if (best < 0) {
-            error("No shulker in the chest has %s (%d shulkers scanned). Refill the chest, then toggle the module.",
-                itemName(missing), boxes);
+            if (boxesThisTrip == 0) {
+                // None of the missing blocks are in the chest: build everything else
+                List<Item> none = new ArrayList<>();
+                for (Item it : refillFor) if (InvUtils.find(it).count() <= 0) none.add(it);
+                unavailable.addAll(none);
+                if (!none.isEmpty()) warning("No shulker in the chest has %s (%d shulkers checked). Building the rest; toggle the module after refilling the chest.",
+                    names(none), boxes);
+            }
             mc.player.closeHandledScreen();
-            setState(State.STUCK);
+            finishTrip();
             return;
         }
 
         InvUtils.shiftClick().slotId(best);
+        boxesThisTrip++;
         mc.player.closeHandledScreen();
+        boxPos = null;
         setState(State.PLACE_BOX);
+    }
+
+    private int shulkerCount() {
+        return InvUtils.find(st -> Utils.isShulker(st.getItem())).count();
     }
 
     private void tickPlaceBox() {
         if (stateTicks < 3) return;
         FindItemResult box = InvUtils.find(st -> Utils.isShulker(st.getItem()));
-        if (!box.found()) { setState(State.BUILDING); return; }
-        if (!box.isHotbar()) { InvUtils.move().from(box.slot()).toHotbar(hotbarSlot.get() - 1); return; }
+        if (!box.found()) {
+            if (stateTicks > 20) finishTrip(); // the take didn't go through
+            return;
+        }
+        if (!box.isHotbar()) {
+            if (!movedThisTick) { InvUtils.move().from(box.slot()).toHotbar(hotbarSlot.get() - 1); movedThisTick = true; }
+            return;
+        }
 
-        if (boxPos == null || stateTicks % 20 == 0) boxPos = findBoxSpot();
-        if (boxPos == null) { error("No free spot near the chest to place a shulker."); setState(State.STUCK); return; }
-
-        if (mc.world.getBlockState(boxPos).getBlock() instanceof ShulkerBoxBlock) {
+        if (boxPos != null && mc.world.getBlockState(boxPos).getBlock() instanceof ShulkerBoxBlock) {
             setState(State.OPEN_BOX);
             return;
         }
-        if (stateTicks % 5 == 0) BlockUtils.place(boxPos, box, true, 80, true, true, false);
+        if (boxPos == null || stateTicks % 20 == 0) boxPos = findBoxSpot();
+        if (boxPos == null) {
+            error("No free spot next to you to place a shulker (needs a solid floor and 2 air blocks).");
+            setState(State.RETURN_CHEST);
+            return;
+        }
+        if (stateTicks % 5 == 0) {
+            // Always on top of the floor block, so the box opens upwards into the free air
+            Vec3d hit = Vec3d.ofCenter(boxPos).add(0, -0.5, 0);
+            use(box, new BlockHitResult(hit, Direction.UP, boxPos.down(), false), Rotations.getYaw(hit), Rotations.getPitch(hit), true);
+        }
     }
 
     private BlockPos findBoxSpot() {
         BlockPos me = mc.player.getBlockPos();
         for (int r = 1; r <= 2; r++) {
             for (int dx = -r; dx <= r; dx++) for (int dz = -r; dz <= r; dz++) for (int dy = -1; dy <= 1; dy++) {
+                if (Math.max(Math.abs(dx), Math.abs(dz)) != r) continue; // ring at distance r
                 BlockPos p = me.add(dx, dy, dz);
-                if (p.equals(chest.get()) || index.containsKey(p.asLong())) continue;
-                if (dx == 0 && dz == 0) continue;
+                if (p.equals(chest.get()) || p.up().equals(chest.get()) || index.containsKey(p.asLong()) || index.containsKey(p.up().asLong())) continue;
+                BlockState below = mc.world.getBlockState(p.down());
                 if (mc.world.getBlockState(p).isAir() && mc.world.getBlockState(p.up()).isAir()
-                    && mc.world.getBlockState(p.down()).isSolidBlock(mc.world, p.down())
+                    && below.isSolidBlock(mc.world, p.down()) && !BlockUtils.isClickable(below.getBlock())
+                    && mc.player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(p)) < 16
                     && BlockUtils.canPlace(p, true)) return p;
             }
         }
@@ -979,7 +1285,7 @@ public class SkyBuilder extends Module {
 
     private void tickLootBox() {
         ScreenHandler h = mc.player.currentScreenHandler;
-        if (!(h instanceof ShulkerBoxScreenHandler)) { setState(State.BREAK_BOX); return; }
+        if (!(h instanceof ShulkerBoxScreenHandler)) { toBreakBox(); return; }
         if (stateTicks < 4) return;
 
         int clicks = 0;
@@ -988,7 +1294,7 @@ public class SkyBuilder extends Module {
             if (st.isEmpty()) continue;
             Integer need = needed.get(st.getItem());
             if (need == null || need <= 0) continue;
-            if (mc.player.getInventory().getEmptySlot() == -1 || freeSlots() <= keepFree.get()) break;
+            if (freeSlots() <= keepFree.get()) break;
             // Read item/count before clicking: the click empties this stack client-side
             Item it = st.getItem();
             int count = st.getCount();
@@ -998,12 +1304,23 @@ public class SkyBuilder extends Module {
         }
         if (clicks == 0) {
             mc.player.closeHandledScreen();
-            setState(State.BREAK_BOX);
+            toBreakBox();
         }
+    }
+
+    private void toBreakBox() {
+        shulkersBefore = shulkerCount();
+        setState(State.BREAK_BOX);
     }
 
     private static String itemName(Item item) {
         return item == null ? "?" : Registries.ITEM.getId(item).getPath();
+    }
+
+    private static String names(Collection<Item> items) {
+        if (items.isEmpty()) return "nothing";
+        String s = items.stream().limit(6).map(SkyBuilder::itemName).collect(Collectors.joining(", "));
+        return items.size() > 6 ? s + " and " + (items.size() - 6) + " more" : s;
     }
 
     private int freeSlots() {
@@ -1013,6 +1330,7 @@ public class SkyBuilder extends Module {
     }
 
     private void tickBreakBox() {
+        if (mc.currentScreen != null) { mc.player.closeHandledScreen(); return; }
         BlockState st = mc.world.getBlockState(boxPos);
         if (!(st.getBlock() instanceof ShulkerBoxBlock)) { setState(State.COLLECT); return; }
         FindItemResult tool = InvUtils.findFastestTool(st);
@@ -1020,17 +1338,32 @@ public class SkyBuilder extends Module {
         BlockUtils.breakBlock(boxPos, true);
     }
 
+    // Waits until the broken shulker is actually back in the inventory, so it's never left on the ground
     private void tickCollect() {
-        ItemEntity drop = null;
-        for (Entity e : mc.world.getEntities()) {
-            if (e instanceof ItemEntity ie && Utils.isShulker(ie.getStack().getItem())
-                && ie.squaredDistanceTo(Vec3d.ofCenter(boxPos)) < 16) { drop = ie; break; }
-        }
-        if (drop == null || stateTicks > 100) {
+        if (shulkerCount() > shulkersBefore) {
             stopPath();
-            boolean gotItem = missing == null || InvUtils.find(missing).found();
-            failedRefills = gotItem ? 0 : failedRefills + 1;
-            if (failedRefills >= 5) { error("Couldn't get %s after 5 tries.", itemName(missing)); setState(State.STUCK); return; }
+            setState(State.RETURN_CHEST);
+            return;
+        }
+        ItemEntity drop = null;
+        double bestD = 64;
+        for (Entity e : mc.world.getEntities()) {
+            if (e instanceof ItemEntity ie && Utils.isShulker(ie.getStack().getItem())) {
+                double d = ie.squaredDistanceTo(Vec3d.ofCenter(boxPos));
+                if (d < bestD) { bestD = d; drop = ie; }
+            }
+        }
+        if (drop == null) {
+            if (stateTicks > 40) {
+                warning("Couldn't find the shulker after breaking it.");
+                stopPath();
+                setState(State.RETURN_CHEST);
+            }
+            return;
+        }
+        if (stateTicks > 200) {
+            warning("Couldn't pick up the shulker at %s.", drop.getBlockPos().toShortString());
+            stopPath();
             setState(State.RETURN_CHEST);
             return;
         }
@@ -1039,17 +1372,17 @@ public class SkyBuilder extends Module {
 
     private void tickDeposit() {
         ScreenHandler h = chestHandler();
-        if (h == null) { if (stateTicks == 40) openBlock(chest.get()); return; }
+        if (h == null) { if (stateTicks % 40 == 0) openBlock(chest.get()); return; }
         if (stateTicks < 6) return;
 
-        int n = containerSlots(h), clicks = 0;
-        for (int s = n; s < h.slots.size() && clicks < clicksPerTick.get(); s++) {
-            if (Utils.isShulker(h.getSlot(s).getStack().getItem())) { InvUtils.shiftClick().slotId(s); clicks++; }
+        if (depositShulkers(h) > 0) return;
+
+        // Room for more and still short of something: grab the next box on the same trip
+        if (boxesThisTrip < maxBoxes.get() && freeSlots() > keepFree.get() + 1 && stillNeeded()) {
+            setState(State.OPEN_CHEST);
+            return;
         }
-        if (clicks > 0) return;
         mc.player.closeHandledScreen();
-        boxPos = null;
-        cursorStuck = 0;
-        setState(State.BUILDING);
+        finishTrip();
     }
 }
