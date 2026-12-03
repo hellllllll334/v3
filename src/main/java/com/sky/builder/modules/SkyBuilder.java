@@ -214,18 +214,11 @@ public class SkyBuilder extends Module {
         .visible(() -> travel.get() == Travel.Elytra)
         .build());
 
-    private final Setting<Boolean> useElytraFly = sgTravel.add(new BoolSetting.Builder()
-        .name("use-meteor-elytra-fly")
-        .description("Fly with Meteor's ElytraFly module instead of Sky Builder's own elytra autopilot. Off by default.")
-        .defaultValue(false)
-        .visible(() -> travel.get() == Travel.Elytra)
-        .build());
-
     private final Setting<Integer> rocketDelay = sgTravel.add(new IntSetting.Builder()
         .name("rocket-delay")
-        .description("Minimum ticks between rockets (only without use-elytra-fly).")
+        .description("Minimum ticks between rockets.")
         .defaultValue(30).range(10, 200).sliderRange(10, 100)
-        .visible(() -> travel.get() == Travel.Elytra && !useElytraFly.get())
+        .visible(() -> travel.get() == Travel.Elytra)
         .build());
 
     private final Setting<Integer> minDurability = sgTravel.add(new IntSetting.Builder()
@@ -294,9 +287,9 @@ public class SkyBuilder extends Module {
 
     private final Setting<Integer> rocketReserve = sgRefill.add(new IntSetting.Builder()
         .name("rocket-reserve")
-        .description("On each refill, also top up firework rockets to this many (elytra mode without use-elytra-fly).")
+        .description("On each refill, also top up firework rockets to this many (elytra mode).")
         .defaultValue(64).range(0, 576).sliderRange(0, 192)
-        .visible(() -> travel.get() == Travel.Elytra && !useElytraFly.get())
+        .visible(() -> travel.get() == Travel.Elytra)
         .build());
 
     private final Setting<Integer> xpReserve = sgRefill.add(new IntSetting.Builder()
@@ -1290,7 +1283,7 @@ public class SkyBuilder extends Module {
                     efBestY = Math.max(efBestY, y);
                     efProgressTick = ticks;
                 } else if (ticks - efProgressTick > 80) {
-                    warning("ElytraFly isn't moving (the server may be blocking it). Gliding instead; set ElytraFly to Packet mode or turn off use-elytra-fly.");
+                    warning("ElytraFly isn't moving, gliding instead.");
                     efBroken = true;
                     efRelease();
                     flight = Flight.LAND;
@@ -1341,7 +1334,7 @@ public class SkyBuilder extends Module {
     }
 
     private boolean efUsable() {
-        return !efBroken && travel.get() == Travel.Elytra && useElytraFly.get() && Modules.get().get(ElytraFly.class) != null;
+        return false; // Sky Builder flies with its own elytra autopilot only
     }
 
     /**
@@ -1357,7 +1350,6 @@ public class SkyBuilder extends Module {
             efSaved = true;
             if (efPrevFireworks) ef.useFireworks.set(false);
             if (efPrevAutopilot) ef.autoPilot.set(false);
-            if (efPrevMode != ElytraFlightModes.Vanilla && efPrevMode != ElytraFlightModes.Packet) ef.flightMode.set(ElytraFlightModes.Vanilla);
         }
         if (!ef.isActive()) ef.toggle();
         efOurs = true;
