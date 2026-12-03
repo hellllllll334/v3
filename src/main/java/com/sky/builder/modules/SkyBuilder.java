@@ -651,10 +651,12 @@ public class SkyBuilder extends Module {
         boolean recheck = repairBroken.get() && ticks % 20 == 0;
         waitingOnPrinter.clear();
 
-        // Only blocks within reach: (2r+1)^3 hash lookups, cheap every tick
-        for (int dy = -ri; dy <= ri && budget > 0; dy++) {
-            for (int dx = -ri; dx <= ri && budget > 0; dx++) {
-                for (int dz = -ri; dz <= ri && budget > 0; dz++) {
+        // Only blocks within reach: (2r+1)^3 hash lookups, cheap every tick.
+        // Collect what's left in reach, then place the closest first.
+        reachList.clear();
+        for (int dy = -ri; dy <= ri; dy++) {
+            for (int dx = -ri; dx <= ri; dx++) {
+                for (int dz = -ri; dz <= ri; dz++) {
                     int i = index.get(BlockPos.asLong(bx + dx, by + dy, bz + dz));
                     if (i < 0) continue;
                     mpos.set(bx + dx, by + dy, bz + dz);
@@ -669,21 +671,28 @@ public class SkyBuilder extends Module {
                     if (retryAt[i] > ticks) continue;
                     // Bottom-up: nothing above the layer being built
                     if (bottomUp.get() && sweepY != Integer.MIN_VALUE && schem.y[i] > sweepY) continue;
-                    if (eye.squaredDistanceTo(mpos.getX() + 0.5, mpos.getY() + 0.5, mpos.getZ() + 0.5) > r * r) continue;
-
-                    BlockState ws = mc.world.getBlockState(mpos);
-                    if (matches(ws, schem.state[i])) { markDone(i); continue; }
-                    if (printerOn()) {
-                        // Dino Printer places these; just remember what we're waiting for
-                        if (invCount(schem.item[i]) > 0) waitingOnPrinter.add(i);
-                        continue;
-                    }
-                    if (tryPlace(i, mpos.toImmutable(), ws)) {
-                        retryAt[i] = ticks + 6;
-                        budget--;
-                        placedAny = true;
-                    }
+                    double dist = eye.squaredDistanceTo(mpos.getX() + 0.5, mpos.getY() + 0.5, mpos.getZ() + 0.5);
+                    if (dist > r * r) continue;
+                    if (matches(mc.world.getBlockState(mpos), schem.state[i])) { markDone(i); continue; }
+                    reachList.add(((long) (dist * 1024) << 32) | i); // sortable: distance first, block index in the low bits
                 }
+            }
+        }
+        reachList.sort(null);
+
+        for (int k = 0; k < reachList.size() && budget > 0; k++) {
+            int i = (int) reachList.getLong(k);
+            BlockPos pos = worldPos(i);
+            BlockState ws = mc.world.getBlockState(pos);
+            if (printerOn()) {
+                // Dino Printer places these; just remember what we're waiting for
+                if (invCount(schem.item[i]) > 0) waitingOnPrinter.add(i);
+                continue;
+            }
+            if (tryPlace(i, pos, ws)) {
+                retryAt[i] = ticks + 6;
+                budget--;
+                placedAny = true;
             }
         }
 
@@ -838,6 +847,7 @@ public class SkyBuilder extends Module {
     private boolean printerWarned;
     private int printerSeen = -1, printerWaitStart;
     private final it.unimi.dsi.fastutil.ints.IntArrayList waitingOnPrinter = new it.unimi.dsi.fastutil.ints.IntArrayList();
+    private final it.unimi.dsi.fastutil.longs.LongArrayList reachList = new it.unimi.dsi.fastutil.longs.LongArrayList();
 
     /** Closest unfinished block we can place right now, searching outward up to 24 blocks. -1 if none. */
     private int nearestTarget() {

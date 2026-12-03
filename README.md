@@ -42,6 +42,7 @@ Supported formats: `.litematic`, `.schem` / `.schm` (WorldEdit / Sponge v2 and v
 With **use-dino-printer** on (default) and Dino Printer installed, Sky Builder switches Dino Printer on while it's building and lets it place the blocks of your Litematica placement. Sky Builder still does the flying, the shulker refills (printer off while it does), and moves on when the printer stops placing in a spot. Your printer is put back how it was when Sky Builder turns off. If the printer module isn't found, set **printer-module** to its name in Meteor; Sky Builder places blocks itself until then.
 
 ## Other useful settings
+- Within reach it always places the **closest block first**.
 - **nearest-first** (on): goes to the closest unfinished block it has the item for (up to 24 blocks away) instead of following the schematic's order, so it wanders less. Still respects bottom-up.
 - **use-everything-first** (on): uses up every block you're carrying before going to the chest; while a lower layer waits for blocks it keeps building the layers above. Turn off to finish each layer completely before moving up.
 - **bottom-up** (on): builds strictly one layer at a time from the bottom. When the layer it's on needs blocks you don't have, it goes to the chest and takes the shulkers holding those blocks (and every block the build uses that's in them), finishes the layer, then moves up. Blocks that can't be placed or aren't in any shulker are skipped so it never stops for good.
