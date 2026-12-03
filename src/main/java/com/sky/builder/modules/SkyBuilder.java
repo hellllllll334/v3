@@ -341,6 +341,7 @@ public class SkyBuilder extends Module {
     private Vec3d lastPos;
     private int pathFails, openSentTick = -100;
     private boolean trapBlocked;
+    private int placedAtPass;
     private int stillTicks, unstuckTries, escapeY = Integer.MIN_VALUE;
     private Object savedFallHeight, savedParkour;
 
@@ -703,6 +704,9 @@ public class SkyBuilder extends Module {
             toggle();
             return true;
         }
+        // Only give up after 3 passes in a row that placed nothing (big builds need many passes)
+        if (placed > placedAtPass) pass = 0;
+        placedAtPass = placed;
         if (++pass > 3) {
             if (!unavailable.isEmpty() && !chest.get().equals(BlockPos.ORIGIN)) {
                 warning("Everything else is built. Waiting for %s: put it in a shulker in the supply chest. Checking the chest again in 60s.", names(unavailable));
@@ -712,7 +716,7 @@ public class SkyBuilder extends Module {
                 return true;
             }
             String extra = unavailable.isEmpty() ? "" : " Not in any shulker in the chest: " + names(unavailable) + ".";
-            warning("%d blocks couldn't be placed (nothing to place against, blocked, or no items).%s Toggle the module to retry.", left, extra);
+            warning("%d blocks couldn't be placed (nothing to place against, blocked, or no items).%s If the bottom layer floats in the air, turn on air-place or build a first block by hand. Toggle the module to retry.", left, extra);
             setState(State.STUCK);
             stopPath();
             return true;
@@ -751,9 +755,20 @@ public class SkyBuilder extends Module {
             Item it = schem.item[c];
             if (unavailable.contains(it)) { cursor++; continue; }
             if (invCount(it) <= 0) { missingItems.add(it); cursor++; continue; }
+            // Nothing next to it to place against yet: come back once a neighbour is built
+            if (!airPlace.get() && !hasSupport(p)) { cursor++; continue; }
             return READY;
         }
         return END;
+    }
+
+    private boolean hasSupport(BlockPos p) {
+        for (Direction d : Direction.values()) {
+            BlockPos n = p.offset(d);
+            BlockState ns = mc.world.getBlockState(n);
+            if (!ns.isAir() && !ns.isReplaceable() && ns.getFluidState().isEmpty()) return true;
+        }
+        return false;
     }
 
     private int invCount(Item item) {
