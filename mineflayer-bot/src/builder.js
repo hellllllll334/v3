@@ -530,6 +530,13 @@ class Builder {
     }
     this.phase = 'scanning'
     await this.scan()
+    // No elytra: wait for one instead of giving up
+    for (let warned = false; this.running && !bot.inventory.items().concat(bot.inventory.slots[bot.getEquipmentDestSlot('torso')] || []).some(i => i && i.name === 'elytra');) {
+      if (!warned) { this.log('No elytra! Give the bot an elytra (drop one to it, or put it in its inventory). Waiting...'); warned = true }
+      this.phase = 'waiting for elytra'
+      await sleep(5000)
+    }
+    if (!this.running) return
     this.phase = 'taking off'
     await this.hover.takeoff()
     if (this.cfg.startAtChest) {

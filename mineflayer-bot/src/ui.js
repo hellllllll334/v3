@@ -207,15 +207,22 @@ function upload () {
   f.click()
 }
 
+let pulling = false
 async function pullLog () {
-  if (!sel || formFor !== sel) return
-  const j = await fetch('/api/bots/' + sel + '/logs?since=' + lastLine).then(r => r.json()).catch(() => null)
-  if (!j || !j.lines.length) return
-  const el = document.getElementById('log'); if (!el) return
-  const atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 20
-  el.textContent += j.lines.map(l => l.line).join('\\n') + '\\n'
-  lastLine = j.lines[j.lines.length - 1].n
-  if (atEnd) el.scrollTop = el.scrollHeight
+  if (!sel || formFor !== sel || pulling) return
+  pulling = true
+  try {
+    const forBot = sel
+    const j = await fetch('/api/bots/' + sel + '/logs?since=' + lastLine).then(r => r.json()).catch(() => null)
+    if (!j || forBot !== sel || formFor !== sel) return
+    const fresh = j.lines.filter(l => l.n > lastLine) // never show a line twice
+    if (!fresh.length) return
+    const el = document.getElementById('log'); if (!el) return
+    const atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 20
+    el.textContent += fresh.map(l => l.line).join('\\n') + '\\n'
+    lastLine = fresh[fresh.length - 1].n
+    if (atEnd) el.scrollTop = el.scrollHeight
+  } finally { pulling = false }
 }
 
 async function refresh () {

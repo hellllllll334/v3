@@ -143,19 +143,48 @@ class BotRunner extends EventEmitter {
       this.log('Sent /login')
       await sleep(2500)
     }
-    for (let i = 0; i < this.cfg.portalWalks; i++) {
-      if (!this.wanted || bot !== this.bot) return
-      const start = bot.entity.position.clone()
-      this.log(`Walking into portal ${i + 1}/${this.cfg.portalWalks}...`)
-      bot.setControlState('forward', true)
-      const t0 = Date.now()
-      while (Date.now() - t0 < this.cfg.portalWalkSeconds * 1000) {
-        await sleep(250)
-        if (!bot.entity || bot.entity.position.distanceTo(start) > 50) break
-      }
-      bot.setControlState('forward', false)
-      await sleep(4000)
+    const where = () => {
+      const p = bot.entity.position.floored()
+      return `${p.x}, ${p.y}, ${p.z} (${bot.game && bot.game.dimension ? bot.game.dimension : '?'})`
     }
+    const origin = this.cfg.origin
+    const nearBuild = () => bot.entity && Math.hypot(bot.entity.position.x - origin.x, bot.entity.position.z - origin.z) < Math.max(this.cfg.maxDistance, 5000)
+    let teleported = false
+    const onWorldChange = () => { teleported = true }
+    bot.on('respawn', onWorldChange)
+    bot.on('game', onWorldChange)
+    try {
+      for (let i = 0; i < this.cfg.portalWalks && !nearBuild(); i++) {
+        // Walk forward (jumping over small steps); if nothing happens, turn and try another direction
+        let done = false
+        for (let turn = 0; turn < 4 && !done; turn++) {
+          if (!this.wanted || bot !== this.bot) return
+          const start = bot.entity.position.clone()
+          teleported = false
+          this.log(`Walking into portal ${i + 1}/${this.cfg.portalWalks}${turn ? ` (trying another direction)` : ''} from ${where()}...`)
+          if (turn) await bot.look(bot.entity.yaw + Math.PI / 2, 0, true)
+          bot.setControlState('forward', true)
+          bot.setControlState('sprint', true)
+          const t0 = Date.now()
+          while (Date.now() - t0 < this.cfg.portalWalkSeconds * 1000) {
+            await sleep(250)
+            if (!bot.entity) break
+            if (teleported || bot.entity.position.distanceTo(start) > 50) { done = true; break }
+            bot.setControlState('jump', bot.entity.isCollidedHorizontally === true)
+          }
+          bot.clearControlStates()
+          await sleep(4000)
+        }
+        this.log(done ? `Went through a portal, now at ${where()}.` : `No portal found that way, at ${where()}.`)
+      }
+    } finally {
+      bot.removeListener('respawn', onWorldChange)
+      bot.removeListener('game', onWorldChange)
+    }
+    if (!nearBuild()) {
+      throw new Error(`still not near the build after the portals (bot is at ${where()}). The bot is probably still in the lobby: log in with this account yourself once to see how to get from spawn into the world, then set "portalWalks" / "portalWalkSeconds", or stand the bot near the build and log out there.`)
+    }
+    this.log(`In the world at ${where()}.`)
   }
 
   async startBuilding () {
