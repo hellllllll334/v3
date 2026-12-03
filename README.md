@@ -25,10 +25,13 @@ Supported formats: `.litematic`, `.schem` / `.schm` (WorldEdit / Sponge v2 and v
 2. Either load the schematic in Litematica and place it where you want it (**use-litematica-placement** is on by default), or set **schematic** to your file name (for example `christmas.schem`, or just `christmas`) and set **origin** / turn on **origin-at-player**.
 3. On start it scans the area and counts blocks that are already built, so it carries on where you left off.
 4. Set **supply-chest** to the chest holding your shulkers, or just look at the chest (or a barrel / ender chest) when you turn the module on and it's set for you.
-5. If you use Baritone, type `#allowBreak false` and `#allowPlace false` in chat once, so Baritone doesn't dig or bridge through your build. Sky Builder still lets Baritone break snow and powder snow (it adds them to Baritone's `allowBreakAnyway` list).
+5. If you use Baritone, type `#allowBreak false` and `#allowPlace false` in chat once, so Baritone doesn't dig or bridge through your build. While Sky Builder runs, Baritone also turns your camera as it walks (its `freeLook` is switched off, and put back afterwards). Sky Builder still lets Baritone break snow and powder snow (it adds them to Baritone's `allowBreakAnyway` list).
 6. Turn on Meteor's **AutoEat** so it eats apples while it builds.
 7. **Elytra:** with **travel-mode = Elytra** (the default), wear an elytra and carry firework rockets. Trips longer than **elytra-min-distance** are flown at **cruise-height** above the build, and shorter ones are walked with Baritone. Each refill also tops up rockets and XP bottles from the shulkers. With **auto-mend** on, it throws XP bottles at its feet to repair a Mending elytra when it gets low.
 8. Turn the module on. The module list shows its progress, for example `1520/8000 building`.
+
+## Hover mode (default)
+**travel-mode = Hover**: wear an elytra and have Meteor's ElytraFly installed. Sky Builder takes off once, then uses ElytraFly to fly to each spot and hover there while it places blocks, uses the supply chest, unpacks shulkers and picks them back up. No walking, so no snow, holes or edges to get stuck on. ElytraFly is set to Vanilla mode with no fireworks while it hovers, and all your ElytraFly settings are put back when Sky Builder turns off. If it can't take off (roof above you) it falls back to walking. Use **Walk** for Baritone only, or **Elytra** for Sky Builder's own rocket flight.
 
 ## Not trapping itself
 - While building it stands on top of what's already built and places the layer below/next to its feet.

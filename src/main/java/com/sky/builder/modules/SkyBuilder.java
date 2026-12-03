@@ -64,7 +64,7 @@ import java.util.stream.Collectors;
  */
 public class SkyBuilder extends Module {
     private enum State { LOADING, SCANNING, BUILDING, GOTO_CHEST, OPEN_CHEST, PLACE_BOX, OPEN_BOX, LOOT_BOX, BREAK_BOX, COLLECT, RETURN_CHEST, DEPOSIT, DONE, STUCK }
-    public enum Travel { Walk, Elytra }
+    public enum Travel { Hover, Walk, Elytra }
     public enum Pick { First, Best }
     private enum Flight { NONE, TAKEOFF, CRUISE, LAND }
 
@@ -184,8 +184,8 @@ public class SkyBuilder extends Module {
 
     private final Setting<Travel> travel = sgTravel.add(new EnumSetting.Builder<Travel>()
         .name("travel-mode")
-        .description("Walk = Baritone only. Elytra = fly long trips (needs an elytra on and rockets), walk short ones.")
-        .defaultValue(Travel.Elytra)
+        .description("Hover = take off once and use Meteor's ElytraFly to fly to every spot and hover there while placing (needs an elytra on). Walk = Baritone only. Elytra = Sky Builder's own elytra flight for long trips (rockets), walk short ones.")
+        .defaultValue(Travel.Hover)
         .build());
 
     private final Setting<Boolean> noHoles = sgTravel.add(new BoolSetting.Builder()
@@ -340,7 +340,10 @@ public class SkyBuilder extends Module {
     private int efProgressTick;
     private Vec3d lastPos;
     private int pathFails, openSentTick = -100;
-    private boolean trapBlocked;
+    private boolean trapBlocked, hoverBroken;
+    private Vec3d hoverPoint;
+    private int hoverTakeoffTicks;
+    private Object savedFreeLook;
     private int placedAtPass;
     private int stillTicks, unstuckTries, escapeY = Integer.MIN_VALUE;
     private Object savedFallHeight, savedParkour;
@@ -448,6 +451,7 @@ public class SkyBuilder extends Module {
 
     @Override
     public void onDeactivate() {
+        hoverPoint = null;
         efRelease();
         efRestoreUser();
         if (mc.player != null) stopPath(); else stopBaritone();
@@ -477,6 +481,9 @@ public class SkyBuilder extends Module {
         elytraBlockedUntil = 0;
         warnedNoRockets = mending = false;
         efBroken = false;
+        hoverBroken = false;
+        hoverPoint = null;
+        hoverTakeoffTicks = 0;
     }
 
     private void setup(Schematic s) {
@@ -522,6 +529,7 @@ public class SkyBuilder extends Module {
 
         // While flying, the elytra controller has full control
         if (tickElytra()) return;
+        if (tickHover()) return;
         tickUnstuck();
 
         stateTicks++;
@@ -933,11 +941,77 @@ public class SkyBuilder extends Module {
 
     // ============================ TRAVEL =================================
     private boolean isTravelling() {
-        return flight != Flight.NONE || (pathing && PathManagers.get().isPathing());
+        return flight != Flight.NONE || (pathing && PathManagers.get().isPathing())
+            || (hovering() && hoverPoint != null && hoverPoint.squaredDistanceTo(mc.player.getX(), mc.player.getY(), mc.player.getZ()) > 2.25);
+    }
+
+    // ============================ HOVER ==================================
+    private boolean hovering() {
+        return travel.get() == Travel.Hover && !hoverBroken && wearingElytra() && walk.get();
+    }
+
+    /** Fly to a point 'up' blocks above pos and hover there. */
+    private void hoverTo(BlockPos pos, double up) {
+        Vec3d p = new Vec3d(pos.getX() + 0.5, pos.getY() + up, pos.getZ() + 0.5);
+        for (int i = 0; i < 5 && !free(BlockPos.ofFloored(p)); i++) p = p.add(0, 1, 0); // not inside a real block
+        if (horizontalDist(pos) > maxDistance.get() + 100) return;
+        if (debug.get() && (hoverPoint == null || hoverPoint.squaredDistanceTo(p) > 9)) {
+            info("[debug] hovering to %s", BlockPos.ofFloored(p).toShortString());
+        }
+        hoverPoint = p;
+    }
+
+    /** Runs the hover. Returns true while taking off (other steps wait). */
+    private boolean tickHover() {
+        if (hoverPoint == null) return false;
+        if (!hovering()) { hoverPoint = null; efRelease(); efRestoreUser(); return false; }
+        ElytraFly ef = Modules.get().get(ElytraFly.class);
+        if (ef == null) {
+            warning("Hover needs Meteor's ElytraFly module, walking instead.");
+            hoverBroken = true;
+            return false;
+        }
+        if (efUserOn == null) efUserOn = ef.isActive();
+
+        if (!mc.player.isGliding()) {
+            // Take off: normal jump, open the elytra once falling
+            if (keysHeld) { mc.options.forwardKey.setPressed(false); mc.options.jumpKey.setPressed(false); mc.options.sneakKey.setPressed(false); keysHeld = false; }
+            if (++hoverTakeoffTicks > 140) {
+                warning("Can't take off to hover (roof above you?), walking instead.");
+                hoverBroken = true;
+                hoverPoint = null;
+                efRelease();
+                efRestoreUser();
+                return false;
+            }
+            if (mc.player.isOnGround()) {
+                if (hoverTakeoffTicks % 10 == 1) mc.player.jump();
+            } else if (mc.player.getVelocity().y < 0 && ticks - openSentTick > 10) {
+                mc.getNetworkHandler().sendPacket(new ClientCommandC2SPacket(mc.player, ClientCommandC2SPacket.Mode.START_FALL_FLYING));
+                openSentTick = ticks;
+            }
+            return true;
+        }
+        hoverTakeoffTicks = 0;
+        efTakeOver();
+
+        double dx = hoverPoint.x - mc.player.getX(), dz = hoverPoint.z - mc.player.getZ();
+        double dy = hoverPoint.y - mc.player.getY();
+        double horiz = Math.sqrt(dx * dx + dz * dz);
+        // Far away: travel a few blocks higher so it comes in from above, not through the build
+        double wantDy = dy + (horiz > 4 ? Math.min(horiz, 6) : 0);
+        if (horiz > 0.3) mc.player.setYaw((float) (MathHelper.atan2(dz, dx) * 180 / Math.PI) - 90f);
+        mc.player.setPitch(0);
+        mc.options.forwardKey.setPressed(horiz > 1.0);
+        mc.options.jumpKey.setPressed(wantDy > 0.6);
+        mc.options.sneakKey.setPressed(wantDy < -0.6);
+        keysHeld = true;
+        return false;
     }
 
     /** Walks to a spot that can reach the block instead of into the block's own space. */
     private void pathToBuild(BlockPos target) {
+        if (hovering()) { hoverTo(target, 2); return; }
         boolean far = travel.get() == Travel.Elytra && horizontalDist(target) >= elytraMinDistance.get();
         if (flight != Flight.NONE || far) { pathTo(target); return; }
         if (!target.equals(standFor)) {
@@ -1051,6 +1125,7 @@ public class SkyBuilder extends Module {
     }
 
     private void pathTo(BlockPos pos) {
+        if (hovering()) { hoverTo(pos, pos.equals(chest.get()) ? 1.5 : 1); return; }
         // Already flying: retarget if the destination moved a lot
         if (flight != Flight.NONE) {
             if (flight != Flight.LAND && horizontalDist(pos) > 8 && !pos.equals(flyTarget)) flyTarget = pos;
@@ -1117,6 +1192,13 @@ public class SkyBuilder extends Module {
             value.set(setting, 1);
         } catch (Throwable ignored) {}
         try {
+            // Turn the camera when Baritone walks (Baritone's freeLook only turns you server-side)
+            Object setting = baritoneSetting("freeLook");
+            java.lang.reflect.Field value = setting.getClass().getField("value");
+            if (savedFreeLook == null) savedFreeLook = value.get(setting);
+            value.set(setting, false);
+        } catch (Throwable ignored) {}
+        try {
             // No parkour jumps over gaps in the build
             Object setting = baritoneSetting("allowParkour");
             java.lang.reflect.Field value = setting.getClass().getField("value");
@@ -1131,6 +1213,10 @@ public class SkyBuilder extends Module {
                 Object setting = baritoneSetting("maxFallHeightNoWater");
                 setting.getClass().getField("value").set(setting, savedFallHeight);
             }
+            if (savedFreeLook != null) {
+                Object setting = baritoneSetting("freeLook");
+                setting.getClass().getField("value").set(setting, savedFreeLook);
+            }
             if (savedParkour != null) {
                 Object setting = baritoneSetting("allowParkour");
                 setting.getClass().getField("value").set(setting, savedParkour);
@@ -1138,6 +1224,7 @@ public class SkyBuilder extends Module {
         } catch (Throwable ignored) {}
         savedFallHeight = null;
         savedParkour = null;
+        savedFreeLook = null;
     }
 
     /**
@@ -1244,6 +1331,8 @@ public class SkyBuilder extends Module {
 
     private void stopPath() {
         stopBaritone();
+        // Hovering: stay where we are
+        if (hoverPoint != null && mc.player.isGliding()) hoverPoint = new Vec3d(mc.player.getX(), mc.player.getY(), mc.player.getZ());
         // Never cut the elytra mid-air: land where we are instead
         if (flight == Flight.TAKEOFF || flight == Flight.CRUISE) {
             flyTarget = mc.player.getBlockPos();
@@ -1442,6 +1531,7 @@ public class SkyBuilder extends Module {
             efSaved = true;
             if (efPrevFireworks) ef.useFireworks.set(false);
             if (efPrevAutopilot) ef.autoPilot.set(false);
+            if (efPrevMode != ElytraFlightModes.Vanilla) ef.flightMode.set(ElytraFlightModes.Vanilla);
         }
         if (!ef.isActive()) ef.toggle();
         efOurs = true;
