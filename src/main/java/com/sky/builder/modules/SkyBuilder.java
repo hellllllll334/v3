@@ -101,6 +101,18 @@ public class SkyBuilder extends Module {
         .visible(() -> !originAtPlayer.get())
         .build());
 
+    private final Setting<Integer> maxDistance = sgGeneral.add(new IntSetting.Builder()
+        .name("max-distance")
+        .description("Refuse to start (and never travel) if the build is further away than this. Stops it flying off to 0,0 when the origin is wrong.")
+        .defaultValue(1000).range(50, 100000).sliderRange(100, 5000)
+        .build());
+
+    private final Setting<Boolean> debug = sgGeneral.add(new BoolSetting.Builder()
+        .name("debug-messages")
+        .description("Say in chat what it's doing at each step (useful when something gets stuck).")
+        .defaultValue(true)
+        .build());
+
     private final Setting<Boolean> strict = sgGeneral.add(new BoolSetting.Builder()
         .name("strict-states")
         .description("Only count a block as done if its rotation and state match exactly.")
@@ -283,6 +295,10 @@ public class SkyBuilder extends Module {
     private final List<ItemStack> personalBoxes = new ArrayList<>(); // shulkers you carried before the trip: never deposited
     private ItemStack takenBox = ItemStack.EMPTY;
     private boolean warnedChestFull;
+    private final Set<BlockPos> badSpots = new HashSet<>();
+    private final Set<Item> buildItems = new HashSet<>();
+    private int lootTaken;
+    private BlockPos lastSaidGoal;
 
     private final Map<Item, Integer> needed = new HashMap<>();
     private final Map<Item, Integer> invCache = new HashMap<>();
@@ -370,6 +386,11 @@ public class SkyBuilder extends Module {
                 toggle();
                 return;
             }
+            if (!originAtPlayer.get() && origin.get().equals(BlockPos.ORIGIN)) {
+                error("No Litematica placement found and origin is 0, 0, 0. Load and place the schematic in Litematica, or set origin / turn on origin-at-player.");
+                toggle();
+                return;
+            }
             base = originAtPlayer.get() ? mc.player.getBlockPos() : origin.get();
         }
 
@@ -440,6 +461,16 @@ public class SkyBuilder extends Module {
             maxY = Math.max(maxY, s.y[i]);
         }
         maxSchematicY = maxY;
+        buildItems.clear();
+        buildItems.addAll(Arrays.asList(s.item));
+        double far = Math.sqrt(mc.player.getBlockPos().getSquaredDistance(base));
+        if (far > maxDistance.get()) {
+            error("The build is at %s, %d blocks away (max-distance is %d). Wrong origin? Check the Litematica placement or the origin setting.",
+                base.toShortString(), (int) far, maxDistance.get());
+            schem = null;
+            toggle();
+            return;
+        }
         info("Loaded %s: %d blocks at %s. Scanning what's already built...", s.name, s.size, base.toShortString());
         setState(State.SCANNING);
     }
@@ -453,6 +484,7 @@ public class SkyBuilder extends Module {
     }
 
     private void setState(State s) {
+        if (debug.get() && s != state) info("[debug] %s -> %s", state.name().toLowerCase().replace('_', ' '), s.name().toLowerCase().replace('_', ' '));
         state = s;
         stateTicks = 0;
     }
@@ -892,7 +924,16 @@ public class SkyBuilder extends Module {
             return;
         }
 
+        if (horizontalDist(pos) > maxDistance.get() + 100) {
+            if (ticks - lastWarnTick > 200) {
+                error("Not travelling to %s: it's %d blocks away, over max-distance.", pos.toShortString(), (int) horizontalDist(pos));
+                lastWarnTick = ticks;
+            }
+            return;
+        }
+
         if (canFly() && horizontalDist(pos) >= elytraMinDistance.get()) {
+            if (debug.get()) info("[debug] flying to %s (%d blocks)", pos.toShortString(), (int) horizontalDist(pos));
             stopBaritone();
             startFlight(pos);
             return;
@@ -908,6 +949,10 @@ public class SkyBuilder extends Module {
                 lastWarnTick = ticks;
             }
             return;
+        }
+        if (debug.get() && !pos.equals(lastSaidGoal)) {
+            info("[debug] walking to %s (%d blocks)", pos.toShortString(), (int) horizontalDist(pos));
+            lastSaidGoal = pos;
         }
         PathManagers.get().moveTo(pos, false);
         pathing = true;
@@ -1273,6 +1318,7 @@ public class SkyBuilder extends Module {
         computeNeeded();
         boxesThisTrip = 0;
         warnedChestFull = false;
+        badSpots.clear();
         personalBoxes.clear();
         for (int i = 0; i < 36; i++) {
             ItemStack st = mc.player.getInventory().getStack(i);
@@ -1539,7 +1585,12 @@ public class SkyBuilder extends Module {
             setState(State.OPEN_BOX);
             return;
         }
-        if (boxPos == null || stateTicks % 20 == 0) boxPos = findBoxSpot();
+        if (boxPos != null && stateTicks % 40 == 0) {
+            if (debug.get()) info("[debug] shulker won't place at %s, trying another spot", boxPos.toShortString());
+            badSpots.add(boxPos);
+            boxPos = null;
+        }
+        if (boxPos == null) boxPos = findBoxSpot();
         if (boxPos == null) {
             error("No free spot next to you to place a shulker (needs a solid floor and 2 air blocks).");
             setState(State.RETURN_CHEST);
@@ -1554,15 +1605,15 @@ public class SkyBuilder extends Module {
 
     private BlockPos findBoxSpot() {
         BlockPos me = mc.player.getBlockPos();
-        for (int r = 1; r <= 2; r++) {
+        for (int r = 1; r <= 3; r++) {
             for (int dx = -r; dx <= r; dx++) for (int dz = -r; dz <= r; dz++) for (int dy = -1; dy <= 1; dy++) {
                 if (Math.max(Math.abs(dx), Math.abs(dz)) != r) continue; // ring at distance r
                 BlockPos p = me.add(dx, dy, dz);
-                if (p.equals(chest.get()) || p.up().equals(chest.get()) || index.containsKey(p.asLong()) || index.containsKey(p.up().asLong())) continue;
+                if (badSpots.contains(p) || p.equals(chest.get()) || p.up().equals(chest.get()) || index.containsKey(p.asLong()) || index.containsKey(p.up().asLong())) continue;
                 BlockState below = mc.world.getBlockState(p.down());
                 if (mc.world.getBlockState(p).isAir() && mc.world.getBlockState(p.up()).isAir()
                     && below.isSolidBlock(mc.world, p.down()) && !BlockUtils.isClickable(below.getBlock())
-                    && mc.player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(p)) < 16
+                    && mc.player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(p)) < 20
                     && BlockUtils.canPlace(p, true)) return p;
             }
         }
@@ -1584,16 +1635,24 @@ public class SkyBuilder extends Module {
             ItemStack st = h.getSlot(s).getStack();
             if (st.isEmpty()) continue;
             Integer need = needed.get(st.getItem());
-            if (need == null || need <= 0) continue;
-            if (freeSlots() <= keepFree.get()) break;
+            // First mode: take every block in the box the build uses, so it builds with what's in it
+            boolean want = (need != null && need > 0) || (pickMode.get() == Pick.First && buildItems.contains(st.getItem()));
+            if (!want) continue;
+            if (freeSlots() <= keepFree.get()) {
+                if (lootTaken == 0) warning("Inventory is full, couldn't take anything from the shulker. Clear some slots (keep-free-slots is %d).", keepFree.get());
+                break;
+            }
             // Read item/count before clicking: the click empties this stack client-side
             Item it = st.getItem();
             int count = st.getCount();
             InvUtils.shiftClick().slotId(s);
-            needed.put(it, need - count);
+            needed.put(it, (need == null ? 0 : need) - count);
             clicks++;
+            lootTaken++;
         }
         if (clicks == 0) {
+            if (debug.get()) info("[debug] took %d stacks from the shulker", lootTaken);
+            lootTaken = 0;
             mc.player.closeHandledScreen();
             toBreakBox();
         }
