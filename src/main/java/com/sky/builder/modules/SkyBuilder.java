@@ -270,6 +270,9 @@ public class SkyBuilder extends Module {
     private int failedRefills, boxesThisTrip, shulkersBefore, lastPathTick, lastWarnTick = -10000;
     private boolean movedThisTick, brokeThisTick;
     private int maxSchematicY, recheckAt;
+    private final List<ItemStack> personalBoxes = new ArrayList<>(); // shulkers you carried before the trip: never deposited
+    private ItemStack takenBox = ItemStack.EMPTY;
+    private boolean warnedChestFull;
 
     private final Map<Item, Integer> needed = new HashMap<>();
     private final Map<Item, Integer> invCache = new HashMap<>();
@@ -474,7 +477,15 @@ public class SkyBuilder extends Module {
     }
 
     private void onRefillTimeout() {
-        warning("Refill step '%s' timed out.", state.name().toLowerCase().replace('_', ' '));
+        String what = switch (state) {
+            case GOTO_CHEST, RETURN_CHEST -> "walking to the supply chest";
+            case OPEN_CHEST, DEPOSIT -> "using the supply chest";
+            case PLACE_BOX -> "placing the shulker";
+            case OPEN_BOX, LOOT_BOX -> "unpacking the shulker";
+            case BREAK_BOX, COLLECT -> "picking the shulker back up";
+            default -> state.name().toLowerCase();
+        };
+        warning("Refill timed out while %s.", what);
         if (mc.currentScreen != null) mc.player.closeHandledScreen();
         stopPath();
         boolean boxOut = boxPos != null && mc.world.getBlockState(boxPos).getBlock() instanceof ShulkerBoxBlock;
@@ -509,10 +520,8 @@ public class SkyBuilder extends Module {
             setState(State.BUILDING);
             if (chestFirst.get() && placed < schem.size && !chest.get().equals(BlockPos.ORIGIN)) {
                 refillFor.clear();
-                computeNeeded();
-                boxesThisTrip = 0;
                 info("Going to the supply chest first...");
-                setState(State.GOTO_CHEST);
+                beginTrip();
             }
         }
     }
@@ -1110,9 +1119,19 @@ public class SkyBuilder extends Module {
         refillFor.clear();
         refillFor.addAll(missingItems);
         missingItems.clear();
+        info("Refilling: out of %s.", names(refillFor));
+        beginTrip();
+    }
+
+    private void beginTrip() {
         computeNeeded();
         boxesThisTrip = 0;
-        info("Refilling: out of %s.", names(refillFor));
+        warnedChestFull = false;
+        personalBoxes.clear();
+        for (int i = 0; i < 36; i++) {
+            ItemStack st = mc.player.getInventory().getStack(i);
+            if (Utils.isShulker(st.getItem())) personalBoxes.add(st.copy());
+        }
         stopPath();
         setState(State.GOTO_CHEST);
     }
@@ -1184,11 +1203,50 @@ public class SkyBuilder extends Module {
         setState(State.BUILDING);
     }
 
+    private boolean isContainer(BlockPos pos) {
+        Block b = mc.world.getBlockState(pos).getBlock();
+        return b instanceof ChestBlock || b instanceof BarrelBlock || b instanceof EnderChestBlock;
+    }
+
+    private boolean checkChestBlock() {
+        BlockPos c = chest.get();
+        if (!mc.world.isChunkLoaded(c.getX() >> 4, c.getZ() >> 4) || isContainer(c)) return true;
+        error("supply-chest %s is %s, not a chest. Fix the coordinates (or look at the chest and re-enable with supply-chest at 0,0,0).",
+            c.toShortString(), Registries.BLOCK.getId(mc.world.getBlockState(c).getBlock()).getPath());
+        if (mc.currentScreen != null) mc.player.closeHandledScreen();
+        stopPath();
+        setState(State.STUCK);
+        return false;
+    }
+
     private void tickGotoChest() {
-        if (!nearChest()) { pathTo(chest.get()); return; }
+        if (!checkChestBlock()) return;
+        if (!nearChest()) {
+            pathTo(chest.get());
+            if (stateTicks > 0 && stateTicks % 200 == 0 && !isTravelling()) {
+                warning("Can't get to the supply chest at %s (%d blocks away). Walk closer, or check Baritone / the coordinates.",
+                    chest.get().toShortString(), (int) Math.sqrt(mc.player.getBlockPos().getSquaredDistance(chest.get())));
+            }
+            return;
+        }
         stopPath();
         if (chestHandler() == null) openBlock(chest.get());
         setState(state == State.RETURN_CHEST ? State.DEPOSIT : State.OPEN_CHEST);
+    }
+
+    /** Waits for the chest screen, re-clicking it. Returns the handler once open and synced, else null. */
+    private ScreenHandler waitForChest() {
+        ScreenHandler h = chestHandler();
+        if (h == null) {
+            if (!checkChestBlock()) return null;
+            if (stateTicks % 20 == 0) openBlock(chest.get());
+            if (stateTicks == 120) {
+                error("Couldn't open the supply chest at %s. Make sure there's no block on top of it and you can reach it.", chest.get().toShortString());
+                setState(State.STUCK);
+            }
+            return null;
+        }
+        return stateTicks < 6 ? null : h; // let the slots sync
     }
 
     private ScreenHandler chestHandler() {
@@ -1202,18 +1260,36 @@ public class SkyBuilder extends Module {
 
     /** Shift-clicks shulkers from our inventory into the open chest. Returns clicks used. */
     private int depositShulkers(ScreenHandler h) {
-        int clicks = 0;
         int n = containerSlots(h);
+        boolean space = false;
+        for (int s = 0; s < n; s++) if (h.getSlot(s).getStack().isEmpty()) { space = true; break; }
+
+        List<ItemStack> personal = new ArrayList<>(personalBoxes);
+        int clicks = 0;
         for (int s = n; s < h.slots.size() && clicks < clicksPerTick.get(); s++) {
-            if (Utils.isShulker(h.getSlot(s).getStack().getItem())) { InvUtils.shiftClick().slotId(s); clicks++; }
+            ItemStack st = h.getSlot(s).getStack();
+            if (!Utils.isShulker(st.getItem())) continue;
+            if (removeMatch(personal, st)) continue; // one of yours: keep it
+            if (!space) {
+                if (!warnedChestFull) { warning("The supply chest is full, keeping the shulker in your inventory."); warnedChestFull = true; }
+                return 0;
+            }
+            InvUtils.shiftClick().slotId(s);
+            clicks++;
         }
         return clicks;
     }
 
+    private static boolean removeMatch(List<ItemStack> list, ItemStack st) {
+        for (int i = 0; i < list.size(); i++) {
+            if (ItemStack.areItemsAndComponentsEqual(list.get(i), st)) { list.remove(i); return true; }
+        }
+        return false;
+    }
+
     private void tickOpenChest() {
-        ScreenHandler h = chestHandler();
-        if (h == null) { if (stateTicks % 40 == 0) openBlock(chest.get()); return; }
-        if (stateTicks < 6) return; // let the slots sync
+        ScreenHandler h = waitForChest();
+        if (h == null) return;
 
         // Put back any shulkers still in our inventory first
         if (depositShulkers(h) > 0) return;
@@ -1289,6 +1365,7 @@ public class SkyBuilder extends Module {
             return;
         }
 
+        takenBox = h.getSlot(best).getStack().copy();
         InvUtils.shiftClick().slotId(best);
         boxesThisTrip++;
         mc.player.closeHandledScreen();
@@ -1302,7 +1379,7 @@ public class SkyBuilder extends Module {
 
     private void tickPlaceBox() {
         if (stateTicks < 3) return;
-        FindItemResult box = InvUtils.find(st -> Utils.isShulker(st.getItem()));
+        FindItemResult box = InvUtils.find(st -> Utils.isShulker(st.getItem()) && ItemStack.areItemsAndComponentsEqual(st, takenBox));
         if (!box.found()) {
             if (stateTicks > 20) finishTrip(); // the take didn't go through
             return;
@@ -1439,9 +1516,8 @@ public class SkyBuilder extends Module {
     }
 
     private void tickDeposit() {
-        ScreenHandler h = chestHandler();
-        if (h == null) { if (stateTicks % 40 == 0) openBlock(chest.get()); return; }
-        if (stateTicks < 6) return;
+        ScreenHandler h = waitForChest();
+        if (h == null) return;
 
         if (depositShulkers(h) > 0) return;
 
