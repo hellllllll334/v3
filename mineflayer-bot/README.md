@@ -15,7 +15,7 @@ A bot account that builds your schematic on 6b6t on its own. It hovers with an e
 ## What the bot needs
 - An **elytra worn or in its inventory** (a spare is a good idea). The hover burns elytra durability, so keep **XP bottles** in the chest; it mends itself with them.
 - Some **food** (apples are fine); it eats when hungry.
-- The supply chest full of shulkers with the build's blocks. It takes the first shulker, places it, takes every block the build uses (plus XP, food and a spare elytra if it's short), breaks the shulker, picks it up and puts it back. Loose items in the chest are used too.
+- The supply chest full of shulkers with the build's blocks. It takes the first shulker, places it, takes **everything** out of it (set `takeEverything: false` to take only what the build uses plus XP, food and a spare elytra), breaks the shulker, picks it up and puts it back. Loose items in the chest are used too.
 
 ## How it builds
 - Takes off once, then hovers about 2 blocks above where it's placing and flies in straight lines (higher when going far, so it comes in from above).

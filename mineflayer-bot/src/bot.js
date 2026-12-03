@@ -36,6 +36,7 @@ const DEFAULTS = {
   hoverSpeed: 0.8,
   hoverVerticalSpeed: 0.5,
   keepFreeSlots: 2,
+  takeEverything: true,
   xpReserve: 64,
   foodReserve: 16,
   spareElytras: 1,

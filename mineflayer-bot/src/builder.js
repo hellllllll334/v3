@@ -416,12 +416,15 @@ class Builder {
     const placedBox = bot.blockAt(spot)
     if (!placedBox || !placedBox.name.endsWith('shulker_box')) throw new Error(`couldn't place the shulker at ${spot}`)
 
-    // Unpack everything the build uses (plus XP / food / elytras we're short of)
+    // Empty the shulker: take everything in it (until only keepFreeSlots are left)
     const shulkerWin = await bot.openContainer(placedBox)
     let fromBox = 0
     for (const it of shulkerWin.containerItems()) {
-      if (bot.inventory.emptySlotCount() <= this.cfg.keepFreeSlots) break
-      if (this.wanted(it.name, extras)) {
+      if (bot.inventory.emptySlotCount() <= this.cfg.keepFreeSlots) {
+        this.log('Inventory full, leaving the rest in the shulker.')
+        break
+      }
+      if (this.cfg.takeEverything || this.wanted(it.name, extras)) {
         await bot.clickWindow(it.slot, 0, 1)
         fromBox += it.count
         await sleep(120)
