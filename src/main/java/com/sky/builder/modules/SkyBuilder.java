@@ -269,7 +269,7 @@ public class SkyBuilder extends Module {
     private int cursor, placed, ticks, stateTicks, cursorStuck, pass, scanIdx;
     private int failedRefills, boxesThisTrip, shulkersBefore, lastPathTick, lastWarnTick = -10000;
     private boolean movedThisTick, brokeThisTick;
-    private int maxSchematicY;
+    private int maxSchematicY, recheckAt;
 
     private final Map<Item, Integer> needed = new HashMap<>();
     private final Map<Item, Integer> invCache = new HashMap<>();
@@ -394,6 +394,7 @@ public class SkyBuilder extends Module {
         index.clear();
         cursor = placed = ticks = stateTicks = cursorStuck = pass = failedRefills = scanIdx = boxesThisTrip = 0;
         lastPathTick = 0;
+        recheckAt = 0;
         lastWarnTick = -10000;
         missingItems.clear();
         refillFor.clear();
@@ -462,6 +463,7 @@ public class SkyBuilder extends Module {
             case BREAK_BOX -> tickBreakBox();
             case COLLECT -> tickCollect();
             case DEPOSIT -> tickDeposit();
+            case STUCK -> tickStuck();
             default -> {}
         }
 
@@ -602,6 +604,13 @@ public class SkyBuilder extends Module {
             return true;
         }
         if (++pass > 3) {
+            if (!unavailable.isEmpty() && !chest.get().equals(BlockPos.ORIGIN)) {
+                warning("Everything else is built. Waiting for %s: put it in a shulker in the supply chest. Checking the chest again in 60s.", names(unavailable));
+                recheckAt = ticks + 20 * 60;
+                setState(State.STUCK);
+                stopPath();
+                return true;
+            }
             String extra = unavailable.isEmpty() ? "" : " Not in any shulker in the chest: " + names(unavailable) + ".";
             warning("%d blocks couldn't be placed (nothing to place against, blocked, or no items).%s Toggle the module to retry.", left, extra);
             setState(State.STUCK);
@@ -1163,6 +1172,18 @@ public class SkyBuilder extends Module {
         Rotations.rotate(Rotations.getYaw(hit), Rotations.getPitch(hit), 60, () -> BlockUtils.interact(bhr, Hand.MAIN_HAND, true));
     }
 
+    // Waiting for items that weren't in the chest: look again every minute
+    private void tickStuck() {
+        if (recheckAt <= 0 || ticks < recheckAt) return;
+        recheckAt = 0;
+        unavailable.clear();
+        pass = 0;
+        failedRefills = 0;
+        for (int i = 0; i < schem.size; i++) if (retryAt[i] == SKIP) retryAt[i] = 0;
+        cursor = 0;
+        setState(State.BUILDING);
+    }
+
     private void tickGotoChest() {
         if (!nearChest()) { pathTo(chest.get()); return; }
         stopPath();
@@ -1206,6 +1227,7 @@ public class SkyBuilder extends Module {
 
         // Scan every shulker's contents and pick the best one
         int n = containerSlots(h);
+        Set<Item> inChest = new HashSet<>();
         int best = -1, bestScore = 0, boxes = 0, firstMissing = -1, firstAny = -1;
         ItemStack[] contents = new ItemStack[27];
         for (int s = 0; s < n; s++) {
@@ -1218,6 +1240,7 @@ public class SkyBuilder extends Module {
             boolean hasMissing = false;
             for (ItemStack c : contents) {
                 if (c == null || c.isEmpty()) continue;
+                inChest.add(c.getItem());
                 Integer need = needed.get(c.getItem());
                 if (need == null || need <= 0) continue;
                 score += Math.min(need, c.getCount());
@@ -1231,15 +1254,18 @@ public class SkyBuilder extends Module {
         // First: the first box (in chest order) with something useful, preferring one with a block we ran out of
         if (pickMode.get() == Pick.First) best = firstMissing >= 0 ? firstMissing : firstAny;
 
-        if (best < 0) {
-            if (boxesThisTrip == 0) {
-                // None of the missing blocks are in the chest: build everything else
-                List<Item> none = new ArrayList<>();
-                for (Item it : refillFor) if (InvUtils.find(it).count() <= 0) none.add(it);
+        // Blocks we ran out of that no shulker has: skip them and build everything else
+        if (boxesThisTrip == 0) {
+            List<Item> none = new ArrayList<>();
+            for (Item it : refillFor) if (!inChest.contains(it) && InvUtils.find(it).count() <= 0) none.add(it);
+            if (!none.isEmpty()) {
                 unavailable.addAll(none);
-                if (!none.isEmpty()) warning("No shulker in the chest has %s (%d shulkers checked). Building the rest; toggle the module after refilling the chest.",
-                    names(none), boxes);
+                for (Item it : none) needed.remove(it);
+                warning("No shulker in the chest has %s (%d shulkers checked). Building the rest without it.", names(none), boxes);
             }
+        }
+
+        if (best < 0) {
             mc.player.closeHandledScreen();
             finishTrip();
             return;
