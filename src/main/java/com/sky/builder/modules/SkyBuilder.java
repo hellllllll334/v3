@@ -61,6 +61,7 @@ import java.util.stream.Collectors;
 public class SkyBuilder extends Module {
     private enum State { LOADING, SCANNING, BUILDING, GOTO_CHEST, OPEN_CHEST, PLACE_BOX, OPEN_BOX, LOOT_BOX, BREAK_BOX, COLLECT, RETURN_CHEST, DEPOSIT, DONE, STUCK }
     public enum Travel { Walk, Elytra }
+    public enum Pick { First, Best }
     private enum Flight { NONE, TAKEOFF, CRUISE, LAND }
 
     private static final int SKIP = Integer.MAX_VALUE;
@@ -214,10 +215,22 @@ public class SkyBuilder extends Module {
         .defaultValue(BlockPos.ORIGIN)
         .build());
 
+    private final Setting<Boolean> chestFirst = sgRefill.add(new BoolSetting.Builder()
+        .name("start-at-chest")
+        .description("On start, go to the supply chest first, unpack a shulker, then build with whatever was in it.")
+        .defaultValue(true)
+        .build());
+
+    private final Setting<Pick> pickMode = sgRefill.add(new EnumSetting.Builder<Pick>()
+        .name("shulker-pick")
+        .description("First = take the first shulker in the chest that has any block the build uses, and place what's in it. Best = take the shulker that covers the most of what's still needed.")
+        .defaultValue(Pick.First)
+        .build());
+
     private final Setting<Integer> maxBoxes = sgRefill.add(new IntSetting.Builder()
         .name("shulkers-per-trip")
         .description("Most shulkers to unpack on one trip to the chest. More = fewer trips.")
-        .defaultValue(4).range(1, 27).sliderRange(1, 10)
+        .defaultValue(1).range(1, 27).sliderRange(1, 10)
         .build());
 
     private final Setting<Integer> keepFree = sgRefill.add(new IntSetting.Builder()
@@ -492,6 +505,13 @@ public class SkyBuilder extends Module {
         if (scanIdx >= schem.size) {
             info("Scan done: %d/%d blocks already built.", placed, schem.size);
             setState(State.BUILDING);
+            if (chestFirst.get() && placed < schem.size && !chest.get().equals(BlockPos.ORIGIN)) {
+                refillFor.clear();
+                computeNeeded();
+                boxesThisTrip = 0;
+                info("Going to the supply chest first...");
+                setState(State.GOTO_CHEST);
+            }
         }
     }
 
@@ -1186,7 +1206,7 @@ public class SkyBuilder extends Module {
 
         // Scan every shulker's contents and pick the best one
         int n = containerSlots(h);
-        int best = -1, bestScore = 0, boxes = 0;
+        int best = -1, bestScore = 0, boxes = 0, firstMissing = -1, firstAny = -1;
         ItemStack[] contents = new ItemStack[27];
         for (int s = 0; s < n; s++) {
             ItemStack st = h.getSlot(s).getStack();
@@ -1203,9 +1223,13 @@ public class SkyBuilder extends Module {
                 score += Math.min(need, c.getCount());
                 if (refillFor.contains(c.getItem())) hasMissing = true;
             }
+            if (score > 0 && firstAny < 0) firstAny = s;
+            if (hasMissing && firstMissing < 0) firstMissing = s;
             if (hasMissing) score += 100000; // first grab the boxes with the blocks we ran out of
             if (score > bestScore) { bestScore = score; best = s; }
         }
+        // First: the first box (in chest order) with something useful, preferring one with a block we ran out of
+        if (pickMode.get() == Pick.First) best = firstMissing >= 0 ? firstMissing : firstAny;
 
         if (best < 0) {
             if (boxesThisTrip == 0) {

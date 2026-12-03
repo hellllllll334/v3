@@ -33,7 +33,9 @@ Supported formats: `.litematic`, `.schem` / `.schm` (WorldEdit / Sponge v2 and v
 ## Other useful settings
 - **fix-broken-blocks** (on): re-checks finished blocks near you every second and rebuilds any that got broken.
 - **break-wrong-blocks** (off): mines blocks sitting where the build needs something else. Never touches the supply chest.
-- **shulkers-per-trip** (4): how many boxes to unpack per chest trip.
+- **start-at-chest** (on): on start it goes to the supply chest first, unpacks a shulker and builds with what was in it.
+- **shulker-pick**: `First` (default) takes the first shulker in the chest that has any block the build uses and places what's in it; when that runs out it grabs the next one. `Best` takes the box that covers the most of what's still needed.
+- **shulkers-per-trip** (1): how many boxes to unpack per chest trip.
 
 ## Why it doesn't lag
 - The schematic loads on a background thread, so even huge builds don't freeze the game.
