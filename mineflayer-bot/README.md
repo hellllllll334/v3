@@ -2,7 +2,10 @@
 
 A bot account that builds your schematic on 6b6t on its own. It hovers with an elytra (an ElytraFly-style hover hack: no fireworks), builds bottom-up, and refills from shulker boxes kept in a supply chest.
 
-## Setup (once)
+## Easiest: the .exe
+Download **Sky-Builder-Mineflayer-exe.zip** from the repo's Releases ("Sky Builder bot (exe)"), unzip it, put your schematic in `schematics`, fill in `config.json` and double-click **Sky-Builder.exe**. No Node.js needed.
+
+## Setup without the exe
 1. Install **Node.js LTS** from https://nodejs.org.
 2. Copy your schematic (for example `emberglen_6b6t.schem` from `.minecraft\schematics`) into the `schematics` folder.
 3. Open `config.json` and set:

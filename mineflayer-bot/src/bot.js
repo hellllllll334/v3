@@ -10,7 +10,17 @@ const { loadSchematic } = require('./schematic')
 const { Hover, sleep } = require('./hover')
 const { Builder } = require('./builder')
 
-const ROOT = path.join(__dirname, '..')
+// Next to the .exe when packaged, otherwise the project folder
+const ROOT = process.pkg ? path.dirname(process.execPath) : path.join(__dirname, '..')
+
+// Build check used by the exe build: load everything, then exit
+if (process.argv.includes('--selftest')) {
+  const registry = require('prismarine-registry')('1.21.11')
+  if (!registry.itemsByName.stone) throw new Error('minecraft-data missing')
+  require('./schematic')
+  console.log('selftest ok')
+  process.exit(0)
+}
 const CONFIG_PATH = path.join(ROOT, 'config.json')
 const VERIFY_URL = /https:\/\/verify\.(?:6b6t\.org|enderdash\.com)\/[A-Za-z0-9_-]+\/?/
 

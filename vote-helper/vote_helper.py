@@ -87,7 +87,7 @@ def load_settings():
     try:
         return json.loads(SETTINGS.read_text(encoding='utf-8'))
     except Exception:
-        return {'username': '', 'sites': list(SITES)}
+        return {'username': '', 'names': [], 'sites': list(SITES)}
 
 
 def save_settings(data):
@@ -159,7 +159,7 @@ class App:
     def __init__(self, root):
         self.root = root
         root.title('Sky Vote Helper')
-        root.geometry('460x520')
+        root.geometry('480x560')
         root.configure(bg='#0e1016')
         s = load_settings()
 
@@ -175,10 +175,18 @@ class App:
         tk.Label(root, text='Fills in your name on each vote page. You do the captcha and press Vote.',
                  bg='#0e1016', fg='#8a92a6', wraplength=420, justify='left').pack(anchor='w', padx=16)
 
-        tk.Label(root, text='Your Minecraft name', bg='#0e1016', fg='#e7e9ef').pack(anchor='w', padx=16, pady=(14, 2))
-        self.name = ttk.Entry(root)
-        self.name.insert(0, s.get('username', ''))
-        self.name.pack(fill='x', padx=16)
+        tk.Label(root, text='Account (your name or one of your builder bots)', bg='#0e1016',
+                 fg='#e7e9ef').pack(anchor='w', padx=16, pady=(14, 2))
+        self.names = [n for n in s.get('names', []) if NAME_OK.match(n)]
+        if s.get('username') and s['username'] not in self.names:
+            self.names.insert(0, s['username'])
+        row = tk.Frame(root, bg='#0e1016')
+        row.pack(fill='x', padx=16)
+        self.name = ttk.Combobox(row, values=self.names)
+        self.name.set(s.get('username', self.names[0] if self.names else ''))
+        self.name.pack(side='left', fill='x', expand=True)
+        ttk.Button(row, text='Save', command=self.add_name).pack(side='left', padx=(6, 0))
+        ttk.Button(row, text='Remove', command=self.remove_name).pack(side='left', padx=(6, 0))
 
         tk.Label(root, text='Sites', bg='#0e1016', fg='#e7e9ef').pack(anchor='w', padx=16, pady=(14, 2))
         self.vars = {}
@@ -193,6 +201,28 @@ class App:
         self.out = tk.Text(root, height=7, bg='#0b0d12', fg='#e7e9ef', bd=0, wrap='word')
         self.out.pack(fill='both', expand=True, padx=16, pady=(0, 14))
 
+    def _save(self):
+        save_settings({'username': self.name.get().strip(), 'names': self.names,
+                       'sites': [n for n, v in self.vars.items() if v.get()]})
+
+    def add_name(self):
+        n = self.name.get().strip()
+        if not NAME_OK.match(n):
+            messagebox.showerror('Name', 'Type a valid Minecraft name (3-16 letters, digits or _).')
+            return
+        if n not in self.names:
+            self.names.append(n)
+            self.name['values'] = self.names
+        self._save()
+
+    def remove_name(self):
+        n = self.name.get().strip()
+        if n in self.names:
+            self.names.remove(n)
+            self.name['values'] = self.names
+            self.name.set(self.names[0] if self.names else '')
+        self._save()
+
     def log(self, msg):
         self.root.after(0, lambda: (self.out.insert('end', msg + '\n'), self.out.see('end')))
 
@@ -205,7 +235,10 @@ class App:
         if not sites:
             messagebox.showerror('Sites', 'Tick at least one site.')
             return
-        save_settings({'username': username, 'sites': sites})
+        if username not in self.names:
+            self.names.append(username)
+            self.name['values'] = self.names
+        self._save()
         self.out.delete('1.0', 'end')
 
         try:

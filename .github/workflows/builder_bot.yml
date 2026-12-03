@@ -1,0 +1,43 @@
+name: Build Sky Builder bot exe
+on:
+  push:
+    paths: ['mineflayer-bot/**', '.github/workflows/builder_bot.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build exe
+        working-directory: mineflayer-bot
+        run: |
+          npm install --omit=dev
+          npx --yes @yao-pkg/pkg . --output dist/Sky-Builder.exe --compress GZip
+      - name: Check the exe starts
+        working-directory: mineflayer-bot
+        run: dist\Sky-Builder.exe --selftest
+      - name: Package
+        working-directory: mineflayer-bot
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force pack/schematics | Out-Null
+          Copy-Item dist/Sky-Builder.exe pack/
+          Copy-Item config.json, README.md pack/
+          Copy-Item schematics/PUT_SCHEMATIC_HERE.txt pack/schematics/
+          Compress-Archive -Path pack/* -DestinationPath Sky-Builder-Mineflayer-exe.zip -Force
+      - uses: softprops/action-gh-release@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          tag_name: builder-bot
+          name: Sky Builder bot (exe)
+          prerelease: true
+          files: mineflayer-bot/Sky-Builder-Mineflayer-exe.zip
