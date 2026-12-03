@@ -1,5 +1,5 @@
 @echo off
-title Sky Builder (Mineflayer)
+title Sky Builder Panel
 cd /d "%~dp0"
 where node >nul 2>nul
 if errorlevel 1 (
@@ -11,5 +11,5 @@ if not exist node_modules (
   echo First run: installing Mineflayer...
   call npm install --omit=dev
 )
-node src\bot.js
+node src\panel.js
 pause

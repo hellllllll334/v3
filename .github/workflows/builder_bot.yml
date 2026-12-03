@@ -1,4 +1,4 @@
-name: Build Sky Builder bot exe
+name: Build Sky Builder Panel exe
 on:
   push:
     paths: ['mineflayer-bot/**', '.github/workflows/builder_bot.yml']
@@ -22,24 +22,24 @@ jobs:
         run: |
           npm install --omit=dev
           if ($LASTEXITCODE) { exit 1 }
-          npx --yes @yao-pkg/pkg . --output dist/Sky-Builder.exe --compress GZip
+          npx --yes @yao-pkg/pkg . --output dist/Sky-Builder-Panel.exe --compress GZip
           if ($LASTEXITCODE) { exit 1 }
       - name: Check the exe starts
         working-directory: mineflayer-bot
-        run: dist\Sky-Builder.exe --selftest
+        run: dist\Sky-Builder-Panel.exe --selftest
       - name: Package
         working-directory: mineflayer-bot
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force pack/schematics | Out-Null
-          Copy-Item dist/Sky-Builder.exe pack/
-          Copy-Item config.json, README.md pack/
+          Copy-Item dist/Sky-Builder-Panel.exe pack/
+          Copy-Item README.md pack/
           Copy-Item schematics/PUT_SCHEMATIC_HERE.txt pack/schematics/
-          Compress-Archive -Path pack/* -DestinationPath Sky-Builder-Mineflayer-exe.zip -Force
+          Compress-Archive -Path pack/* -DestinationPath Sky-Builder-Panel-exe.zip -Force
       - uses: softprops/action-gh-release@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           tag_name: builder-bot
-          name: Sky Builder bot (exe)
+          name: Sky Builder Panel (exe)
           prerelease: true
-          files: mineflayer-bot/Sky-Builder-Mineflayer-exe.zip
+          files: mineflayer-bot/Sky-Builder-Panel-exe.zip

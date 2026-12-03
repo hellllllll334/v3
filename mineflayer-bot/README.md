@@ -1,41 +1,32 @@
-# Sky Builder (Mineflayer)
+# Sky Builder Panel (Mineflayer builder bots)
 
-A bot account that builds your schematic on 6b6t on its own. It hovers with an elytra (an ElytraFly-style hover hack: no fireworks), builds bottom-up, and refills from shulker boxes kept in a supply chest.
+Run as many builder bots as you like from one page in your browser. Each bot logs in to 6b6t, hovers with an elytra (ElytraFly-style hover hack, no fireworks), builds its schematic bottom-up and refills from shulkers in a supply chest.
 
-## Easiest: the .exe
-Download **Sky-Builder-Mineflayer-exe.zip** from the repo's Releases ("Sky Builder bot (exe)"), unzip it, put your schematic in `schematics`, fill in `config.json` and double-click **Sky-Builder.exe**. No Node.js needed.
+## Start
+1. Unzip **Sky-Builder-Panel-exe.zip** and double-click **Sky-Builder-Panel.exe**. A black window opens (keep it open) and the panel opens in your browser at http://localhost:4040.
+2. Click **+ Add bot** and fill in:
+   - **Minecraft username / password**: the bot's cracked account (it sends `/login`, then walks through the spawn portals).
+   - **Schematic**: click **Upload…** to add a `.schem`, `.schm`, `.litematic` or `.nbt` (they're kept in the `schematics` folder).
+   - **Origin**: the Litematica placement origin of the build.
+   - **Supply chest** with the shulkers, and optionally an **XP bottle chest**.
+3. **Save settings**, then **Start**. The card shows its status, position and progress; the log shows everything it does.
 
-## Setup without the exe
-1. Install **Node.js LTS** from https://nodejs.org.
-2. Copy your schematic (for example `emberglen_6b6t.schem` from `.minecraft\schematics`) into the `schematics` folder.
-3. Open `config.json` and set:
-   - `username` / `password`: the bot's cracked account (it logs in with `/login`, then walks through the spawn portals).
-   - `schematic`: the file name in the `schematics` folder.
-   - `origin`: the Litematica placement origin. It's already set to your Santa's Workshop placement (-18174700, 85, 26407100).
-   - `supplyChest`: the chest with the shulkers. It's already set to your chest (-18174478, 102, 26407310).
-   - `xpChest`: a chest with loose **XP bottles** (and food). Put its coordinates here. When the bot drops below `xpRefillBelow` (16) bottles it flies there, takes bottles up to `xpReserve` (64) plus food if it's short, and goes back to building. Leave it at 0, 0, 0 if XP is kept in the supply chest instead.
-4. Double-click **start.bat**. The first run installs Mineflayer (needs internet), then the bot connects.
+Add one bot per account. Several bots can build the same schematic together: give them the same schematic and origin.
 
-## What the bot needs
-- An **elytra worn or in its inventory** (a spare is a good idea). The hover burns elytra durability, so keep **XP bottles** in the chest; it mends itself with them.
-- Some **food** (apples are fine); it eats when hungry.
-- The supply chest full of shulkers with the build's blocks. It takes the first shulker, places it, takes **everything** out of it (set `takeEverything: false` to take only what the build uses plus XP, food and a spare elytra), breaks the shulker, picks it up and puts it back. Loose items in the chest are used too.
+## What each bot needs
+- An elytra (worn or in its inventory) and ideally a spare. Hovering wears the elytra down, so keep XP bottles in the XP chest or supply chest; it mends itself.
+- Some food (apples are fine).
 
 ## How it builds
-- Takes off once, then hovers about 2 blocks above where it's placing and flies in straight lines (higher when going far, so it comes in from above).
-- Bottom-up, using everything it carries before going back to the chest.
-- Places blocks in reach a few at a time; blocks with nothing next to them are left until a neighbour is built (`airPlace: true` if your build floats).
-- Top slabs, upside-down stairs, log direction and facing blocks come out the right way.
-- Reconnects on its own after a kick or restart and carries on.
+- Bottom-up, using everything it carries before going back to the chest. It takes everything out of each shulker (setting), breaks the box, picks it up and puts it back.
+- Blocks with nothing next to them wait until a neighbour is built (turn on Air place for floating builds).
+- Skips blocks further than "Skip blocks further than" from the bot, and skips a block for a few minutes if it gets stuck on it.
+- Reconnects after kicks and restarts.
 
 ## 6b6t verification
-If 6b6t sends a verify link, the bot opens it in your browser. Fill it in yourself; the bot keeps trying to reconnect every minute and carries on once the account is verified.
+If 6b6t sends a verify link, the panel shows it (and opens it in your browser). Fill it in yourself; the bot keeps reconnecting and carries on once the account is verified.
 
-## Console commands (type in the window)
-`status`, `pause`, `start`, `reconnect`, `say <text>`, `quit`
-
-## Settings worth knowing
-- `stuckSeconds` (15): if it stands still or freezes on a block for this long (can't get there, can't place it), it skips that block and moves on. Skipped blocks are tried again after `skipStuckMinutes` (5).
-- `hoverSpeed` (0.8 blocks/tick) and `hoverVerticalSpeed` (0.5): lower them if 6b6t pulls the bot back (rubberbands).
-- `placeDelayMs` (80): raise it if it gets kicked for placing too fast.
-- `maxDistance` (1000): blocks further than this from the bot are skipped (so it never flies off when the origin is wrong). When only far blocks are left it says how many it skipped and stops.
+## Notes
+- The panel only listens on this PC (localhost). Bot settings, including passwords, are saved in `panel.json` next to the exe, so don't share that file.
+- An old `config.json` from the single-bot version is imported automatically the first time.
+- Without the exe: install Node.js and run `start.bat`.

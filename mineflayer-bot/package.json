@@ -1,10 +1,10 @@
 {
-  "name": "sky-builder-mineflayer",
+  "name": "sky-builder-panel",
   "version": "1.0.0",
-  "description": "Mineflayer bot that builds a schematic on 6b6t, hovering with an elytra and refilling from shulkers in a chest",
-  "main": "src/bot.js",
+  "description": "Panel to run several Mineflayer builder bots on 6b6t (elytra hover, shulker refills, bottom-up)",
+  "main": "src/panel.js",
   "scripts": {
-    "start": "node src/bot.js"
+    "start": "node src/panel.js"
   },
   "dependencies": {
     "mineflayer": "^4.39.0",
@@ -14,7 +14,7 @@
   "engines": {
     "node": ">=18"
   },
-  "bin": "src/bot.js",
+  "bin": "src/panel.js",
   "pkg": {
     "targets": [
       "node22-win-x64"

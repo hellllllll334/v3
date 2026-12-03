@@ -39,6 +39,7 @@ class Builder {
       this.buildItems.add(b.item)
     }
     this.placed = 0
+    this.phase = 'starting'
     this.firstUndone = 0
     this.running = false
     this.chestTried = new Set()
@@ -527,7 +528,9 @@ class Builder {
     if (far > this.cfg.maxDistance) {
       this.log(`Note: the build origin is ${Math.round(far)} blocks away; blocks further than maxDistance (${this.cfg.maxDistance}) are skipped.`)
     }
+    this.phase = 'scanning'
     await this.scan()
+    this.phase = 'taking off'
     await this.hover.takeoff()
     if (this.cfg.startAtChest) {
       try { await this.refill() } catch (e) { this.log(`Refill: ${e.message}`) }
@@ -541,6 +544,7 @@ class Builder {
       const t = this.pickTarget()
       if (t.i < 0) {
         if (t.firstUndone < 0) {
+          this.phase = 'finished'
           this.log(`Build finished! ${this.status()}`)
           await this.hover.land()
           this.running = false
@@ -548,6 +552,7 @@ class Builder {
         }
         // Only blocks that are too far away are left: skip them and finish
         if (t.missing.size === 0 && t.far > 0 && this.onlyFarLeft(t.far)) {
+          this.phase = 'finished (far blocks skipped)'
           this.log(`Built everything within ${this.cfg.maxDistance} blocks. Skipped ${t.far} blocks that are further away.`)
           await this.hover.land()
           this.running = false
@@ -555,6 +560,7 @@ class Builder {
         }
         if (t.missing.size > 0) {
           this.log(`Out of: ${[...t.missing].slice(0, 6).join(', ')}${t.missing.size > 6 ? '...' : ''}`)
+          this.phase = 'refilling'
           try { await withTimeout(this.refill(), 180000); this.idlePasses = 0 } catch (e) {
             this.log(`Refill problem: ${e.message}. Trying again in 60s.`)
             this.hover.hold()
@@ -563,12 +569,14 @@ class Builder {
           continue
         }
         // Everything left is waiting (nothing to place against / just failed): retry soon
+        this.phase = 'waiting for support'
         if (++this.idlePasses % 10 === 1) this.log('Waiting: the blocks left have nothing next to them yet (turn on airPlace if the build floats).')
         this.skipUntil.fill(0)
         await sleep(3000)
         continue
       }
       this.idlePasses = 0
+      this.phase = 'building'
 
       const pos = this.worldPos(t.i)
       const skipMs = this.cfg.skipStuckMinutes * 60000

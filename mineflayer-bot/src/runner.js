@@ -1,0 +1,240 @@
+// One builder bot: connects, logs in, walks the portals, builds, reconnects.
+// The panel runs one BotRunner per account.
+const fs = require('fs')
+const path = require('path')
+const { EventEmitter } = require('events')
+const { exec } = require('child_process')
+const mineflayer = require('mineflayer')
+const { loadSchematic } = require('./schematic')
+const { Hover, sleep } = require('./hover')
+const { Builder } = require('./builder')
+
+const VERIFY_URL = /https:\/\/verify\.(?:6b6t\.org|enderdash\.com)\/[A-Za-z0-9_-]+\/?/
+
+const DEFAULTS = {
+  name: '',
+  host: '6b6t.org',
+  port: 25565,
+  version: '1.21.11',
+  username: '',
+  password: '',
+  portalWalks: 2,
+  portalWalkSeconds: 12,
+  schematic: '',
+  origin: { x: 0, y: 0, z: 0 },
+  rotation: 0,
+  mirror: 'none',
+  supplyChest: { x: 0, y: 0, z: 0 },
+  xpChest: { x: 0, y: 0, z: 0 },
+  xpRefillBelow: 16,
+  maxDistance: 1000,
+  startAtChest: true,
+  reach: 4.5,
+  placeDelayMs: 80,
+  airPlace: false,
+  strictStates: false,
+  hoverSpeed: 0.8,
+  hoverVerticalSpeed: 0.5,
+  keepFreeSlots: 2,
+  takeEverything: true,
+  xpReserve: 64,
+  foodReserve: 16,
+  spareElytras: 1,
+  eatBelow: 14,
+  mendBelow: 120,
+  mendTo: 400,
+  stuckSeconds: 15,
+  skipStuckMinutes: 5,
+  reconnectSeconds: 20,
+  openVerifyLinkInBrowser: true
+}
+
+function openInBrowser (url) {
+  const cmd = process.platform === 'win32' ? `start "" "${url}"` : process.platform === 'darwin' ? `open "${url}"` : `xdg-open "${url}"`
+  exec(cmd, () => {})
+}
+
+class BotRunner extends EventEmitter {
+  constructor (id, cfg, root) {
+    super()
+    this.id = id
+    this.root = root
+    this.cfg = { ...DEFAULTS, ...cfg }
+    this.lines = []
+    this.lineNo = 0
+    this.bot = null
+    this.builder = null
+    this.wanted = false // user pressed Start
+    this.status = 'stopped'
+    this.verifyUrl = null
+  }
+
+  log (msg) {
+    const t = new Date().toTimeString().slice(0, 8)
+    const line = `[${t}] ${msg}`
+    this.lineNo++
+    this.lines.push({ n: this.lineNo, line })
+    if (this.lines.length > 600) this.lines.shift()
+    this.emit('log', line)
+  }
+
+  update (cfg) {
+    this.cfg = { ...DEFAULTS, ...this.cfg, ...cfg }
+    // A new schematic or origin means a new build plan
+    this.builder = null
+  }
+
+  info () {
+    const b = this.builder
+    const pos = this.bot && this.bot.entity ? this.bot.entity.position.floored() : null
+    return {
+      id: this.id,
+      name: this.cfg.name || this.cfg.username,
+      username: this.cfg.username,
+      running: this.wanted,
+      status: this.verifyUrl ? 'verify needed' : (b && this.status === 'online' ? b.phase : this.status),
+      progress: b ? b.placed / Math.max(1, b.blocks.length) : 0,
+      placed: b ? b.placed : 0,
+      total: b ? b.blocks.length : 0,
+      pos: pos ? `${pos.x}, ${pos.y}, ${pos.z}` : '',
+      health: this.bot && this.bot.health != null ? Math.round(this.bot.health) : null,
+      food: this.bot && this.bot.food != null ? this.bot.food : null,
+      verifyUrl: this.verifyUrl,
+      lastLine: this.lineNo
+    }
+  }
+
+  start () {
+    if (this.wanted) return
+    const c = this.cfg
+    if (!c.username) { this.log('Set a username first.'); return }
+    if (!c.schematic) { this.log('Pick a schematic first.'); return }
+    if (!c.origin || (c.origin.x === 0 && c.origin.y === 0 && c.origin.z === 0)) { this.log('Set the build origin first.'); return }
+    this.wanted = true
+    this.connect()
+  }
+
+  stop () {
+    this.wanted = false
+    if (this.builder) this.builder.stop()
+    if (this.bot) { try { this.bot.quit() } catch (e) {} }
+    this.status = 'stopped'
+    this.log('Stopped.')
+  }
+
+  say (text) {
+    if (this.bot && text) this.bot.chat(text)
+  }
+
+  handleVerifyText (text) {
+    const m = String(text).match(VERIFY_URL)
+    if (!m || this.verifyUrl) return false
+    this.verifyUrl = m[0]
+    this.log(`6b6t wants this account verified: ${m[0]} - open it, fill it in yourself, and the bot reconnects on its own.`)
+    if (this.cfg.openVerifyLinkInBrowser) openInBrowser(m[0])
+    return true
+  }
+
+  async loginAndPortals () {
+    const bot = this.bot
+    await sleep(2500)
+    if (this.cfg.password) {
+      bot.chat(`/login ${this.cfg.password}`)
+      this.log('Sent /login')
+      await sleep(2500)
+    }
+    for (let i = 0; i < this.cfg.portalWalks; i++) {
+      if (!this.wanted || bot !== this.bot) return
+      const start = bot.entity.position.clone()
+      this.log(`Walking into portal ${i + 1}/${this.cfg.portalWalks}...`)
+      bot.setControlState('forward', true)
+      const t0 = Date.now()
+      while (Date.now() - t0 < this.cfg.portalWalkSeconds * 1000) {
+        await sleep(250)
+        if (!bot.entity || bot.entity.position.distanceTo(start) > 50) break
+      }
+      bot.setControlState('forward', false)
+      await sleep(4000)
+    }
+  }
+
+  async startBuilding () {
+    const bot = this.bot
+    if (!this.builder) {
+      const file = path.isAbsolute(this.cfg.schematic) ? this.cfg.schematic : path.join(this.root, 'schematics', this.cfg.schematic)
+      if (!fs.existsSync(file)) throw new Error(`schematic not found: ${file}`)
+      this.log(`Loading ${path.basename(file)}...`)
+      const schem = await loadSchematic(file, bot.registry, { rotation: this.cfg.rotation, mirror: this.cfg.mirror })
+      this.log(`Loaded "${schem.name}": ${schem.blocks.length} blocks, ${schem.maxY + 1} tall.`)
+      if (schem.unknown.length) this.log(`Skipping blocks with no item: ${schem.unknown.slice(0, 8).join(', ')}`)
+      this.builder = new Builder(schem, this.cfg, (m) => this.log(m))
+    } else {
+      this.builder.cfg = this.cfg
+    }
+    const hover = bot._skyHover || (bot._skyHover = new Hover(bot, this.cfg, (m) => this.log(m)))
+    hover.cfg = this.cfg
+    this.builder.attach(bot, hover)
+    try {
+      await this.builder.run()
+      if (this.builder.phase.startsWith('finished')) {
+        this.log('Done.')
+        this.wanted = false
+        this.status = 'finished'
+        try { bot.quit() } catch (e) {}
+      }
+    } catch (e) {
+      this.log(`Stopped building: ${e.message}`)
+      try { await hover.land() } catch (e2) {}
+    }
+  }
+
+  connect () {
+    if (!this.wanted) return
+    this.verifyUrl = null
+    this.status = 'connecting'
+    this.log(`Connecting to ${this.cfg.host} as ${this.cfg.username}...`)
+    const bot = mineflayer.createBot({
+      host: this.cfg.host,
+      port: this.cfg.port,
+      username: this.cfg.username,
+      auth: 'offline', // cracked account: logs in with /login
+      version: this.cfg.version,
+      checkTimeoutInterval: 60000
+    })
+    this.bot = bot
+
+    bot.once('spawn', async () => {
+      this.status = 'logging in'
+      this.log('Spawned.')
+      try {
+        await this.loginAndPortals()
+        if (!this.wanted || bot !== this.bot) return
+        this.status = 'online'
+        await this.startBuilding()
+      } catch (e) {
+        this.log(`Error: ${e.message}`)
+      }
+    })
+    bot.on('messagestr', (msg) => {
+      if (this.handleVerifyText(msg)) return
+      if (/whisper|tells you|-> me/i.test(msg)) this.log(`[chat] ${msg}`)
+    })
+    bot.on('kicked', (reason) => {
+      const text = typeof reason === 'string' ? reason : JSON.stringify(reason)
+      if (!this.handleVerifyText(text)) this.log(`Kicked: ${text.slice(0, 300)}`)
+    })
+    bot.on('error', (err) => this.log(`Connection error: ${err.message}`))
+    bot.on('death', () => this.log('Died!'))
+    bot.on('end', () => {
+      if (bot !== this.bot) return
+      if (this.builder) this.builder.stop()
+      if (!this.wanted) { if (this.status !== 'finished') this.status = 'stopped'; return }
+      const wait = this.verifyUrl ? 60 : this.cfg.reconnectSeconds
+      this.status = this.verifyUrl ? 'verify needed' : 'reconnecting'
+      this.log(`Disconnected. Reconnecting in ${wait}s...`)
+      setTimeout(() => { if (this.wanted && bot === this.bot) this.connect() }, wait * 1000)
+    })
+  }
+}
+
+module.exports = { BotRunner, DEFAULTS }
