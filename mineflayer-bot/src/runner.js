@@ -167,39 +167,43 @@ class BotRunner extends EventEmitter {
     const origin = this.cfg.origin
     const nearBuild = () => bot.entity && Math.hypot(bot.entity.position.x - origin.x, bot.entity.position.z - origin.z) < Math.max(this.cfg.maxDistance, 5000)
     let teleported = false
+    let lastDim = bot.game && bot.game.dimension
     const onWorldChange = () => { teleported = true }
+    const onMove = () => { if (bot.game && bot.game.dimension !== lastDim) { teleported = true; lastDim = bot.game.dimension } }
+    // Show what the server says while logging in (wrong password, queue, instructions...)
+    const onChat = (msg) => { if (msg && msg.trim()) this.log(`[server] ${msg.trim().slice(0, 200)}`) }
+    const onTitle = (t) => { const x = typeof t === 'string' ? t : JSON.stringify(t); if (x && x !== '""') this.log(`[title] ${x.slice(0, 200)}`) }
     bot.on('respawn', onWorldChange)
-    bot.on('game', onWorldChange)
+    bot.on('game', onMove)
+    bot.on('messagestr', onChat)
+    bot.on('title', onTitle)
+    bot.on('login', onWorldChange) // a server hop logs the bot in again on the next server
     try {
       for (let i = 0; i < this.cfg.portalWalks && !nearBuild(); i++) {
-        // Walk forward (jumping over small steps); if nothing happens, turn and try another direction
-        let done = false
-        for (let turn = 0; turn < 4 && !done; turn++) {
-          if (!this.wanted || bot !== this.bot) return
-          const start = bot.entity.position.clone()
-          teleported = false
-          this.log(`Walking into portal ${i + 1}/${this.cfg.portalWalks}${turn ? ` (trying another direction)` : ''} from ${where()}...`)
-          if (turn) await bot.look(bot.entity.yaw + Math.PI / 2, 0, true)
-          bot.setControlState('forward', true)
-          bot.setControlState('sprint', true)
-          const t0 = Date.now()
-          while (Date.now() - t0 < this.cfg.portalWalkSeconds * 1000) {
-            await sleep(250)
-            if (!bot.entity) break
-            if (teleported || bot.entity.position.distanceTo(start) > 50) { done = true; break }
-            bot.setControlState('jump', bot.entity.isCollidedHorizontally === true)
-          }
-          bot.clearControlStates()
-          await sleep(4000)
-        }
-        this.log(done ? `Went through a portal, now at ${where()}.` : `No portal found that way, at ${where()}.`)
+        if (!this.wanted || bot !== this.bot) return
+        teleported = false
+        const start = bot.entity.position.clone()
+        const hopped = () => teleported || (bot.entity && bot.entity.position.distanceTo(start) > 50)
+        // Walk straight ahead and keep walking (into the portal) until the server hop happens
+        const limit = Math.max(this.cfg.portalWalkSeconds, 45) * 1000
+        this.log(`Portal ${i + 1}/${this.cfg.portalWalks}: walking straight from ${where()}...`)
+        bot.setControlState('forward', true)
+        const t0 = Date.now()
+        while (!hopped() && Date.now() - t0 < limit && this.wanted && bot === this.bot) await sleep(250)
+        bot.clearControlStates()
+        if (!hopped()) { this.log(`No server hop after ${Math.round(limit / 1000)}s (at ${where()}).`); break }
+        await sleep(5000) // let the next server load
+        this.log(`Server hop ${i + 1} done, now at ${where()}.`)
       }
     } finally {
       bot.removeListener('respawn', onWorldChange)
-      bot.removeListener('game', onWorldChange)
+      bot.removeListener('game', onMove)
+      bot.removeListener('messagestr', onChat)
+      bot.removeListener('title', onTitle)
+      bot.removeListener('login', onWorldChange)
     }
     if (!nearBuild()) {
-      throw new Error(`still not near the build after the portals (bot is at ${where()}). The bot is probably still in the lobby: log in with this account yourself once to see how to get from spawn into the world, then set "portalWalks" / "portalWalkSeconds", or stand the bot near the build and log out there.`)
+      throw new Error(`still not near the build after the portals (bot is at ${where()}). Send me the [server] lines above, they show what the lobby wants.`)
     }
     this.log(`In the world at ${where()}.`)
   }
