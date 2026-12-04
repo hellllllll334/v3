@@ -80,6 +80,21 @@ class BotRunner extends EventEmitter {
     this.emit('log', line)
   }
 
+  /** What the card shows after a restart, until the bot runs again. */
+  snapshot () {
+    const b = this.builder
+    if (b) this.last = { placed: b.placed, total: b.blocks.length, status: this.info().status }
+    return this.last || null
+  }
+
+  restore (last, lines) {
+    this.last = last || null
+    if (Array.isArray(lines)) {
+      this.lines = lines.slice(-200)
+      this.lineNo = this.lines.length ? this.lines[this.lines.length - 1].n : 0
+    }
+  }
+
   update (cfg) {
     this.cfg = { ...DEFAULTS, ...this.cfg, ...cfg }
     // A new schematic or origin means a new build plan
@@ -95,9 +110,9 @@ class BotRunner extends EventEmitter {
       username: this.cfg.username,
       running: this.wanted,
       status: this.verifyUrl ? 'verify needed' : (b && this.status === 'online' ? b.phase : this.status),
-      progress: b ? b.placed / Math.max(1, b.blocks.length) : 0,
-      placed: b ? b.placed : 0,
-      total: b ? b.blocks.length : 0,
+      progress: b ? b.placed / Math.max(1, b.blocks.length) : this.last ? this.last.placed / Math.max(1, this.last.total) : 0,
+      placed: b ? b.placed : this.last ? this.last.placed : 0,
+      total: b ? b.blocks.length : this.last ? this.last.total : 0,
       pos: pos ? `${pos.x}, ${pos.y}, ${pos.z}` : '',
       health: this.bot && this.bot.health != null ? Math.round(this.bot.health) : null,
       food: this.bot && this.bot.food != null ? this.bot.food : null,

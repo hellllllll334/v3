@@ -2,6 +2,7 @@
 const fs = require('fs')
 const path = require('path')
 const http = require('http')
+const os = require('os')
 const { exec } = require('child_process')
 
 // Next to the .exe when packaged, otherwise the project folder
@@ -23,15 +24,24 @@ const { BotRunner, DEFAULTS } = require('./runner')
 const { PAGE } = require('./ui')
 
 const PORT = Number(process.env.SKY_PANEL_PORT || 4040)
-const DATA = path.join(ROOT, 'panel.json')
-const SCHEM_DIR = path.join(ROOT, 'schematics')
+// Started straight from inside the zip, Windows runs the exe from a temp folder that gets wiped:
+// keep the panel's data in a fixed place then, so bots are never lost
+const IN_TEMP = /[\\/](temp|tmp)[\\/]/i.test(ROOT + path.sep) || ROOT.startsWith(os.tmpdir())
+const DATA_DIR = IN_TEMP ? path.join(process.env.APPDATA || os.homedir(), 'SkyBuilderPanel') : ROOT
+fs.mkdirSync(DATA_DIR, { recursive: true })
+const DATA = path.join(DATA_DIR, 'panel.json')
+const SCHEM_DIR = path.join(DATA_DIR, 'schematics')
 fs.mkdirSync(SCHEM_DIR, { recursive: true })
 
 function log (msg) { console.log(`[${new Date().toTimeString().slice(0, 8)}] ${msg}`) }
 
 // ---------------------------------------------------------------- saved bots
 let saved = { bots: [] }
-try { saved = JSON.parse(fs.readFileSync(DATA, 'utf8')) } catch (e) {}
+try { saved = JSON.parse(fs.readFileSync(DATA, 'utf8')) } catch (e) {
+  // Fall back to the backup if panel.json got damaged
+  try { saved = JSON.parse(fs.readFileSync(DATA + '.bak', 'utf8')) } catch (e2) {}
+}
+if (!Array.isArray(saved.bots)) saved.bots = []
 // Pick up the old single-bot config.json once, if there is one
 if (!saved.bots.length && fs.existsSync(path.join(ROOT, 'config.json'))) {
   try {
@@ -44,11 +54,26 @@ if (!saved.bots.length && fs.existsSync(path.join(ROOT, 'config.json'))) {
 }
 
 const runners = new Map()
-for (const b of saved.bots) runners.set(b.id, new BotRunner(b.id, b, ROOT))
+for (const b of saved.bots) {
+  const { _last, _log, ...cfg } = b
+  const r = new BotRunner(b.id, cfg, DATA_DIR)
+  r.restore(_last, _log)
+  runners.set(b.id, r)
+}
 
+// Saves every bot card: its settings, last progress and the end of its log.
+// Written to a temp file first, then swapped in, with a backup of the previous save.
 function save () {
-  saved.bots = [...runners.values()].map(r => ({ id: r.id, ...r.cfg }))
-  fs.writeFileSync(DATA, JSON.stringify(saved, null, 2))
+  saved.bots = [...runners.values()].map(r => ({ id: r.id, ...r.cfg, _last: r.snapshot(), _log: r.lines.slice(-200) }))
+  const tmp = DATA + '.tmp'
+  fs.writeFileSync(tmp, JSON.stringify(saved, null, 2))
+  if (fs.existsSync(DATA)) { try { fs.copyFileSync(DATA, DATA + '.bak') } catch (e) {} }
+  fs.renameSync(tmp, DATA)
+}
+setInterval(() => { try { save() } catch (e) { log(`Couldn't save panel.json: ${e.message}`) } }, 30000)
+// Closing the window (or Ctrl+C) saves first
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) {
+  try { process.on(sig, () => { try { save() } catch (e) {} process.exit(0) }) } catch (e) {}
 }
 
 function newId () {
@@ -131,7 +156,7 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'POST' && !id) {
         const cfg = cleanConfig(JSON.parse((await readBody(req)).toString() || '{}'))
         const nid = newId()
-        runners.set(nid, new BotRunner(nid, cfg, ROOT))
+        runners.set(nid, new BotRunner(nid, cfg, DATA_DIR))
         save()
         return send(res, 200, { id: nid })
       }
@@ -150,8 +175,8 @@ const server = http.createServer(async (req, res) => {
         save()
         return send(res, 200, { ok: true })
       }
-      if (req.method === 'POST' && action === 'start') { r.start(); return send(res, 200, { ok: true }) }
-      if (req.method === 'POST' && action === 'stop') { r.stop(); return send(res, 200, { ok: true }) }
+      if (req.method === 'POST' && action === 'start') { r.start(); save(); return send(res, 200, { ok: true }) }
+      if (req.method === 'POST' && action === 'stop') { r.stop(); save(); return send(res, 200, { ok: true }) }
       if (req.method === 'POST' && action === 'say') {
         const { text } = JSON.parse((await readBody(req)).toString() || '{}')
         r.say(String(text || '').slice(0, 250))
@@ -175,6 +200,8 @@ process.on('uncaughtException', (e) => log(`Error: ${e && e.message ? e.message 
 server.listen(PORT, '127.0.0.1', () => {
   const url = `http://localhost:${PORT}`
   log(`Sky Builder Panel is running: ${url}  (keep this window open)`)
+  log(`Bots are saved in ${DATA}`)
+  if (IN_TEMP) log('(Started from inside the zip: unzip it first to keep everything next to the exe.)')
   const cmd = process.platform === 'win32' ? `start "" "${url}"` : process.platform === 'darwin' ? `open "${url}"` : `xdg-open "${url}"`
   exec(cmd, () => {})
 })

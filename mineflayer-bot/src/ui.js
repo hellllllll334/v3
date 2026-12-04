@@ -160,6 +160,7 @@ function renderDetail () {
       </details>
       <div class="row" style="margin-top:14px">
         <button class="go" onclick="saveBot()">Save settings</button>
+        <span class="muted" id="savedNote"></span>
         <span class="grow"></span>
         <button onclick="delBot()">Delete bot</button>
       </div>
@@ -181,6 +182,25 @@ function readForm () {
 }
 
 async function saveBot () { await api('PUT', '/api/bots/' + sel, readForm()); formFor = null; await refresh() }
+
+// Settings save by themselves a moment after you change anything
+let autoTimer = null
+document.addEventListener('input', (e) => {
+  if (!e.target.closest('#detail') || e.target.id === 'sayBox' || !sel) return
+  const forBot = sel
+  clearTimeout(autoTimer)
+  const note = document.getElementById('savedNote'); if (note) note.textContent = 'Saving…'
+  autoTimer = setTimeout(async () => {
+    if (forBot !== sel || formFor !== sel) return
+    try {
+      await api('PUT', '/api/bots/' + sel, readForm())
+      const n = document.getElementById('savedNote'); if (n) n.textContent = 'Saved ✓'
+    } catch (err) {
+      const n = document.getElementById('savedNote'); if (n) n.textContent = 'Not saved: ' + err.message
+    }
+  }, 800)
+})
+document.addEventListener('change', (e) => { if (e.target.closest('#detail') && e.target.type !== 'text') e.target.dispatchEvent(new Event('input', { bubbles: true })) })
 async function delBot () {
   if (!confirm('Delete this bot? (its settings are removed, the account is not touched)')) return
   await api('DELETE', '/api/bots/' + sel); sel = null; formFor = null; await refresh()

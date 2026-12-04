@@ -29,6 +29,9 @@ Add one bot per account. Several bots can build the same schematic together: giv
 ## 6b6t verification
 If 6b6t sends a verify link, the panel shows it (and opens it in your browser). Fill it in yourself; the bot keeps reconnecting and carries on once the account is verified.
 
+## Saving
+Bot cards save by themselves: settings a moment after you change them (you'll see "Saved ✓"), and progress plus the last 200 log lines every 30 seconds, on Start/Stop and when you close the window. A backup of the last save is kept as `panel.json.bak`. If you start the exe straight from inside the zip, everything is saved in `%APPDATA%\SkyBuilderPanel` instead, so it isn't lost (better: unzip first).
+
 ## Notes
 - The panel only listens on this PC (localhost). Bot settings, including passwords, are saved in `panel.json` next to the exe, so don't share that file.
 - An old `config.json` from the single-bot version is imported automatically the first time.
