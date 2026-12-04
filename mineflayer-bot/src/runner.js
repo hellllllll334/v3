@@ -171,7 +171,14 @@ class BotRunner extends EventEmitter {
     const onWorldChange = () => { teleported = true }
     const onMove = () => { if (bot.game && bot.game.dimension !== lastDim) { teleported = true; lastDim = bot.game.dimension } }
     // Show what the server says while logging in (wrong password, queue, instructions...)
-    const onChat = (msg) => { if (msg && msg.trim()) this.log(`[server] ${msg.trim().slice(0, 200)}`) }
+    let cooldownUntil = 0
+    const onChat = (msg) => {
+      if (!msg || !msg.trim()) return
+      this.log(`[server] ${msg.trim().slice(0, 200)}`)
+      // "There is 1 second join cooldown protection left." -> back out and try again after it
+      const m = /(\d+)\s*seconds?\s*(?:of\s*)?(?:join\s*)?cooldown/i.exec(msg) || (/cooldown/i.test(msg) ? [null, '3'] : null)
+      if (m) cooldownUntil = Date.now() + (Number(m[1]) + 1.5) * 1000
+    }
     const onTitle = (t) => { const x = typeof t === 'string' ? t : JSON.stringify(t); if (x && x !== '""') this.log(`[title] ${x.slice(0, 200)}`) }
     bot.on('respawn', onWorldChange)
     bot.on('game', onMove)
@@ -184,12 +191,28 @@ class BotRunner extends EventEmitter {
         teleported = false
         const start = bot.entity.position.clone()
         const hopped = () => teleported || (bot.entity && bot.entity.position.distanceTo(start) > 50)
-        // Walk straight ahead and keep walking (into the portal) until the server hop happens
+        // Walk straight ahead and keep walking (into the portal) until the server hop happens.
+        // If the server says the join cooldown isn't over, step back out, wait it out and walk in again.
         const limit = Math.max(this.cfg.portalWalkSeconds, 45) * 1000
         this.log(`Portal ${i + 1}/${this.cfg.portalWalks}: walking straight from ${where()}...`)
-        bot.setControlState('forward', true)
         const t0 = Date.now()
-        while (!hopped() && Date.now() - t0 < limit && this.wanted && bot === this.bot) await sleep(250)
+        let tries = 0
+        while (!hopped() && Date.now() - t0 < limit && this.wanted && bot === this.bot) {
+          if (cooldownUntil > Date.now()) {
+            tries++
+            bot.clearControlStates()
+            const wait = cooldownUntil - Date.now()
+            this.log(`Join cooldown, backing out and waiting ${Math.ceil(wait / 1000)}s before walking in again (try ${tries})...`)
+            bot.setControlState('back', true)
+            await sleep(1200)
+            bot.setControlState('back', false)
+            while (Date.now() < cooldownUntil && !hopped()) await sleep(250)
+            cooldownUntil = 0
+            continue
+          }
+          bot.setControlState('forward', true)
+          await sleep(250)
+        }
         bot.clearControlStates()
         if (!hopped()) { this.log(`No server hop after ${Math.round(limit / 1000)}s (at ${where()}).`); break }
         await sleep(5000) // let the next server load
