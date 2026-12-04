@@ -24,14 +24,56 @@ const { BotRunner, DEFAULTS } = require('./runner')
 const { PAGE } = require('./ui')
 
 const PORT = Number(process.env.SKY_PANEL_PORT || 4040)
-// Started straight from inside the zip, Windows runs the exe from a temp folder that gets wiped:
-// keep the panel's data in a fixed place then, so bots are never lost
-const IN_TEMP = /[\\/](temp|tmp)[\\/]/i.test(ROOT + path.sep) || ROOT.startsWith(os.tmpdir())
-const DATA_DIR = IN_TEMP ? path.join(process.env.APPDATA || os.homedir(), 'SkyBuilderPanel') : ROOT
+// Bots, logins and schematics always live in one fixed folder (%APPDATA%\\SkyBuilderPanel),
+// so a new version of the panel, unzipped anywhere, picks them up without filling anything in again
+const DATA_DIR = process.env.SKY_PANEL_DATA ||
+  (process.platform === 'win32' ? path.join(process.env.APPDATA || os.homedir(), 'SkyBuilderPanel') : path.join(os.homedir(), '.skybuilderpanel'))
 fs.mkdirSync(DATA_DIR, { recursive: true })
 const DATA = path.join(DATA_DIR, 'panel.json')
 const SCHEM_DIR = path.join(DATA_DIR, 'schematics')
 fs.mkdirSync(SCHEM_DIR, { recursive: true })
+
+// First run with the fixed folder: bring over the newest panel.json from an older panel
+// (next to this exe, or in a folder in Downloads / Desktop / Documents), with its schematics
+function importOldPanel () {
+  if (fs.existsSync(DATA) || fs.existsSync(DATA + '.bak')) return
+  const dirs = new Set([ROOT, path.dirname(ROOT)])
+  for (const top of ['Downloads', 'Desktop', 'Documents', path.join('OneDrive', 'Desktop'), path.join('OneDrive', 'Documents')]) {
+    const base = path.join(os.homedir(), top)
+    dirs.add(base)
+    try {
+      for (const d of fs.readdirSync(base, { withFileTypes: true })) {
+        if (!d.isDirectory()) continue
+        const sub = path.join(base, d.name)
+        dirs.add(sub)
+        try { for (const d2 of fs.readdirSync(sub, { withFileTypes: true })) if (d2.isDirectory()) dirs.add(path.join(sub, d2.name)) } catch (e) {}
+      }
+    } catch (e) {}
+  }
+  let best = null
+  for (const d of dirs) {
+    for (const name of ['panel.json', 'panel.json.bak']) {
+      const f = path.join(d, name)
+      try {
+        const st = fs.statSync(f)
+        const j = JSON.parse(fs.readFileSync(f, 'utf8'))
+        if (!Array.isArray(j.bots) || !j.bots.length) continue
+        if (!best || st.mtimeMs > best.time) best = { file: f, dir: d, time: st.mtimeMs }
+      } catch (e) {}
+    }
+  }
+  if (!best) return
+  fs.copyFileSync(best.file, DATA)
+  try {
+    const from = path.join(best.dir, 'schematics')
+    for (const f of fs.readdirSync(from)) {
+      const to = path.join(SCHEM_DIR, f)
+      if (!fs.existsSync(to)) fs.copyFileSync(path.join(from, f), to)
+    }
+  } catch (e) {}
+  console.log(`Brought your bots over from ${best.file}`)
+}
+try { importOldPanel() } catch (e) {}
 
 function log (msg) { console.log(`[${new Date().toTimeString().slice(0, 8)}] ${msg}`) }
 
@@ -200,8 +242,7 @@ process.on('uncaughtException', (e) => log(`Error: ${e && e.message ? e.message 
 server.listen(PORT, '127.0.0.1', () => {
   const url = `http://localhost:${PORT}`
   log(`Sky Builder Panel is running: ${url}  (keep this window open)`)
-  log(`Bots are saved in ${DATA}`)
-  if (IN_TEMP) log('(Started from inside the zip: unzip it first to keep everything next to the exe.)')
+  log(`Your bots and schematics are saved in ${DATA_DIR}`)
   const cmd = process.platform === 'win32' ? `start "" "${url}"` : process.platform === 'darwin' ? `open "${url}"` : `xdg-open "${url}"`
   exec(cmd, () => {})
 })
