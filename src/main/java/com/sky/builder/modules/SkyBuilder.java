@@ -135,14 +135,14 @@ public class SkyBuilder extends Module {
 
     private final Setting<Boolean> nearestFirst = sgGeneral.add(new BoolSetting.Builder()
         .name("nearest-first")
-        .description("Go to the closest unfinished block (that you have the item for) instead of following the schematic's order. Still respects bottom-up.")
+        .description("Go to the closest unfinished block (that you have the item for) instead of following the schematic's order.")
         .defaultValue(true)
         .build());
 
     private final Setting<Boolean> bottomUp = sgGeneral.add(new BoolSetting.Builder()
-        .name("bottom-up")
-        .description("Build strictly one layer at a time from the bottom. When a layer needs blocks you don't have, it gets the shulkers with those blocks before moving up.")
-        .defaultValue(true)
+        .name("layer-by-layer")
+        .description("Build strictly one layer at a time from the bottom. Off (default) = always go for the closest block, whatever layer it's on.")
+        .defaultValue(false)
         .build());
 
     private final Setting<Boolean> repairBroken = sgGeneral.add(new BoolSetting.Builder()
