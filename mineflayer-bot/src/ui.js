@@ -132,6 +132,9 @@ function renderDetail () {
     </div>
     <div class="card">
       <h2>Behaviour</h2>
+      <label>Travel</label><select data-key="travelMode">
+        \${[['auto', 'Auto: hover with elytra, walk without'], ['walk', 'Walk'], ['hover', 'Elytra hover']].map(([v, t]) => \`<option value="\${v}" \${(c.travelMode || 'auto') === v ? 'selected' : ''}>\${t}</option>\`).join('')}
+      </select>
       \${chk('startAtChest', c.startAtChest, 'Go to the supply chest first')}
       \${chk('takeEverything', c.takeEverything, 'Take everything out of each shulker')}
       \${chk('airPlace', c.airPlace, 'Air place (for floating builds)')}

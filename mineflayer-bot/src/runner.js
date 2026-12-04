@@ -8,6 +8,7 @@ const mineflayer = require('mineflayer')
 const { loadSchematic } = require('./schematic')
 const { Hover, sleep } = require('./hover')
 const { Builder } = require('./builder')
+const { Walker } = require('./walker')
 
 const VERIFY_URL = /https:\/\/verify\.(?:6b6t\.org|enderdash\.com)\/[A-Za-z0-9_-]+\/?/
 
@@ -33,6 +34,7 @@ const DEFAULTS = {
   placeDelayMs: 80,
   airPlace: false,
   strictStates: false,
+  travelMode: 'auto', // auto = hover if the bot has an elytra, otherwise walk
   hoverSpeed: 0.8,
   hoverVerticalSpeed: 0.5,
   keepFreeSlots: 2,
@@ -200,9 +202,19 @@ class BotRunner extends EventEmitter {
     } else {
       this.builder.cfg = this.cfg
     }
-    const hover = bot._skyHover || (bot._skyHover = new Hover(bot, this.cfg, (m) => this.log(m)))
+    const hasElytra = bot.inventory.items().concat(bot.inventory.slots[bot.getEquipmentDestSlot('torso')] || [])
+      .some(i => i && i.name === 'elytra')
+    const mode = this.cfg.travelMode === 'walk' || this.cfg.travelMode === 'hover' ? this.cfg.travelMode : (hasElytra ? 'hover' : 'walk')
+    let hover
+    if (mode === 'walk') {
+      hover = bot._skyWalker || (bot._skyWalker = new Walker(bot, this.cfg, (m) => this.log(m)))
+      this.log('Travel: walking.')
+    } else {
+      hover = bot._skyHover || (bot._skyHover = new Hover(bot, this.cfg, (m) => this.log(m)))
+      this.log('Travel: elytra hover.')
+    }
     hover.cfg = this.cfg
-    this.builder.attach(bot, hover)
+    this.builder.attach(bot, hover, mode === 'walk')
     try {
       await this.builder.run()
       if (this.builder.phase.startsWith('finished')) {

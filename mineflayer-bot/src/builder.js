@@ -46,9 +46,10 @@ class Builder {
     this.idlePasses = 0
   }
 
-  attach (bot, hover) {
+  attach (bot, hover, walking = false) {
     this.bot = bot
-    this.hover = hover
+    this.hover = hover // Hover or Walker
+    this.walking = walking
   }
 
   worldPos (i) {
@@ -276,6 +277,7 @@ class Builder {
   }
 
   hoverPointFor (pos) {
+    if (this.walking) return pos.offset(0.5, 0, 0.5)
     // A couple of blocks above the block, raised if that's inside something
     let p = pos.offset(0.5, 2, 0.5)
     for (let k = 0; k < 6; k++) {
@@ -309,6 +311,7 @@ class Builder {
         Date.now() - (this.lastXpTrip || 0) > 60000) {
       try { await this.fetchXp() } catch (e) { this.log(`XP chest: ${e.message}`) }
     }
+    if (this.walking) return // no elytra to look after
     // Elytra: mend with XP bottles, or swap to a spare
     const left = this.elytraLeft()
     if (left > 0 && left < this.cfg.mendBelow && this.count('experience_bottle') > 0) {
@@ -351,7 +354,7 @@ class Builder {
     m.set('golden_apple', this.cfg.foodReserve - food)
     m.set('bread', this.cfg.foodReserve - food)
     m.set('cooked_beef', this.cfg.foodReserve - food)
-    m.set('elytra', this.cfg.spareElytras + 1 - this.count('elytra') - (this.elytraLeft() > 0 ? 1 : 0))
+    if (!this.walking) m.set('elytra', this.cfg.spareElytras + 1 - this.count('elytra') - (this.elytraLeft() > 0 ? 1 : 0))
     return m
   }
 
@@ -530,8 +533,8 @@ class Builder {
     }
     this.phase = 'scanning'
     await this.scan()
-    // No elytra: wait for one instead of giving up
-    for (let warned = false; this.running && !bot.inventory.items().concat(bot.inventory.slots[bot.getEquipmentDestSlot('torso')] || []).some(i => i && i.name === 'elytra');) {
+    // Hovering with no elytra: wait for one instead of giving up
+    for (let warned = false; this.running && !this.walking && !bot.inventory.items().concat(bot.inventory.slots[bot.getEquipmentDestSlot('torso')] || []).some(i => i && i.name === 'elytra');) {
       if (!warned) { this.log('No elytra! Give the bot an elytra (drop one to it, or put it in its inventory). Waiting...'); warned = true }
       this.phase = 'waiting for elytra'
       await sleep(5000)

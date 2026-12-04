@@ -13,6 +13,7 @@ if (process.argv.includes('--selftest')) {
   if (!registry.itemsByName.stone) throw new Error('minecraft-data missing')
   require('./schematic')
   require('./runner')
+  require('./walker')
   require('./ui')
   console.log('selftest ok')
   process.exit(0)

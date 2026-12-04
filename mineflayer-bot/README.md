@@ -13,8 +13,11 @@ Run as many builder bots as you like from one page in your browser. Each bot log
 
 Add one bot per account. Several bots can build the same schematic together: give them the same schematic and origin.
 
+## Travel
+**Travel** setting: *Auto* (default) hovers with an elytra if the bot has one and walks if it doesn't; or force *Walk* / *Elytra hover*. Walking uses pathfinding that never digs, never pillars and never drops more than 2 blocks.
+
 ## What each bot needs
-- An elytra (worn or in its inventory) and ideally a spare. Hovering wears the elytra down, so keep XP bottles in the XP chest or supply chest; it mends itself.
+- For hovering: an elytra (worn or in its inventory) and ideally a spare. Walking needs no elytra. Hovering wears the elytra down, so keep XP bottles in the XP chest or supply chest; it mends itself.
 - Some food (apples are fine).
 
 ## How it builds
