@@ -134,6 +134,8 @@ public class CrystalBot extends Module {
         .name("auto-totem").description("Keep Auto Totem on the whole time.").defaultValue(true).build());
     private final Setting<Boolean> mArmor = sgModules.add(new BoolSetting.Builder()
         .name("auto-armor").description("Keep Auto Armor on the whole time.").defaultValue(true).build());
+    private final Setting<Boolean> mRespawn = sgModules.add(new BoolSetting.Builder()
+        .name("auto-respawn").description("Keep Auto Respawn on so it keeps going hands-free after a death.").defaultValue(true).build());
     private final Setting<Boolean> restore = sgModules.add(new BoolSetting.Builder()
         .name("restore-on-disable").description("Turn modules this bot switched on back off when you disable it.")
         .defaultValue(true).build());
@@ -163,6 +165,7 @@ public class CrystalBot extends Module {
         warnedMissing.clear();
         if (mTotem.get()) enable("auto-totem");
         if (mArmor.get()) enable("auto-armor");
+        if (mRespawn.get()) enable("auto-respawn");
         info("CrystalBot on. Totems: %d, crystals: %d, obsidian: %d, gapples: %d.",
             count(Items.TOTEM_OF_UNDYING), count(Items.END_CRYSTAL), count(Items.OBSIDIAN), count(Items.ENCHANTED_GOLDEN_APPLE));
         if (count(Items.END_CRYSTAL) == 0) warning("You have no end crystals!");
