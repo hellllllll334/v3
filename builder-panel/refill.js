@@ -103,6 +103,22 @@ function placeSpot (bot, avoid) {
   return spots[0] ? spots[0].base : null;
 }
 
+// open containers with an empty hand: holding a block can make the click place it instead of opening
+async function emptyHand (bot) {
+  try {
+    const free = [0, 1, 2, 3, 4, 5, 6, 7, 8].find(i => !bot.inventory.slots[36 + i]);
+    if (free != null) bot.setQuickBarSlot(free);
+    else await bot.unequip('hand');
+    await sleep(100);
+  } catch (_) {}
+}
+
+async function openWithEmptyHand (bot, block) {
+  await emptyHand(bot);
+  await bot.lookAt(block.position.offset(0.5, 0.5, 0.5), true).catch(() => {});
+  return bot.openContainer(block);
+}
+
 async function equipPickaxe (bot) {
   const pick = bot.inventory.items().find(i => /_pickaxe$/.test(i.name));
   if (pick) await bot.equip(pick, 'hand').catch(() => {});
@@ -139,7 +155,7 @@ async function refillFromChest (runner, need) {
 
       // 1) pick the best shulker from the chest
       let win;
-      try { win = await bot.openContainer(chest); } catch (e) { runner.log('could not open the refill chest: ' + e.message); break; }
+      try { win = await openWithEmptyHand(bot, chest); } catch (e) { runner.log('could not open the refill chest: ' + e.message); break; }
       await sleep(300);
       const shulkers = win.containerItems().filter(i => isShulker(i.name));
       let best = null;
@@ -185,7 +201,7 @@ async function refillFromChest (runner, need) {
 
       // 3) take what we need out of it
       let box;
-      try { box = await bot.openContainer(placed); } catch (e) { runner.log('could not open the shulker: ' + e.message); }
+      try { box = await openWithEmptyHand(bot, placed); } catch (e) { runner.log('could not open the shulker: ' + e.message); }
       if (box) {
         await sleep(300);
         for (const it of box.containerItems()) {
@@ -287,7 +303,7 @@ async function restockElytra (runner) {
       return false;
     }
     let win;
-    try { win = await bot.openContainer(chest); } catch (e) { runner.log('could not open the elytra chest: ' + e.message); runner.setStatus('building'); return false; }
+    try { win = await openWithEmptyHand(bot, chest); } catch (e) { runner.log('could not open the elytra chest: ' + e.message); runner.setStatus('building'); return false; }
     await sleep(300);
 
     const fresh = win.containerItems()

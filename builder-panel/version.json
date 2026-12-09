@@ -1,7 +1,7 @@
 {
-  "version": "3.2.0",
+  "version": "3.2.1",
   "shell": 1,
-  "notes": "first version with the updater",
+  "notes": "chests and shulkers open with an empty hand, chat hidden from logs, better flight/refill logging, Restock buttons",
   "files": {
     "efly.js": "7950581964037909a9f38a2b868a1bc06b7cf5c82a20c7c43ba3d066a9d57fca",
     "elytra.js": "fb277dd683aecb7210f3517faeadbb55ac9588a94bf88cc921211f206498ae36",
@@ -11,7 +11,7 @@
     "panel.js": "76fb41793713213b588d1c3dac0ec9849952c1e60d43db63d320f4523bee187d",
     "placement.js": "fdb4b80b9e74f3e4775c3be098fa160ab2e43d1682cd5f8c43195600759fb4d6",
     "protofix.js": "a91598efcff97808a8850c386b480ff86b78eceec3646a71cace8e2faa1a79c7",
-    "refill.js": "d6cd8c0ebb0cd46cc93450fa48a6df57e7e084d436c618efa63deafd135dc9cc",
+    "refill.js": "f3cdccb27bf5b876d7bd5b0dc7ae0f9bf646c01b411a3bec117312063db27efb",
     "rules.js": "3605d6e93a252d3b0783fa0681275e8007a6797087c867a36360b1b5eb4e5506",
     "runner.js": "f2f73cc522643f0d48ddd455382e0de44128054e88572fea31decfa49c2550b7",
     "ui.js": "8e78c34b48f6048a961d8fc9d9056107a8aaef4e131923a5989548d80b903aff"
