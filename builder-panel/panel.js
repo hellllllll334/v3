@@ -1,0 +1,523 @@
+// 6b6t Builder Panel: run several builder accounts (cracked or premium) from one page.
+// Open http://localhost:4050 in your browser.
+const fs = require('fs');
+const path = require('path');
+const http = require('http');
+const { exec } = require('child_process');
+const ROOT = process.env.PANEL_ROOT || (process.pkg ? path.dirname(process.execPath) : __dirname);
+
+// if anything goes wrong while starting, keep the window open and save crash.txt
+let started = false;
+function fatal (e) {
+  const msg = (e && e.stack) || String(e);
+  try { fs.writeFileSync(path.join(ROOT, 'crash.txt'), new Date().toISOString() + '\n' + msg + '\n'); } catch (_) {}
+  console.error('\nThe panel could not start:\n' + msg + '\n\n(Saved to crash.txt next to the exe. Send that file for help.)');
+  console.error('Press Enter to close this window.');
+  try { process.stdin.resume(); process.stdin.once('data', () => process.exit(1)); } catch (_) { setTimeout(() => process.exit(1), 600000); }
+}
+process.on('uncaughtException', e => { if (!started) return fatal(e); console.log('crash avoided: ' + e.message); });
+// prismarine-chat crashes on chat messages whose ids are 64-bit numbers (seen on 6b6t with premium accounts):
+// "Cannot convert a BigInt value to a number" in uuidFromIntArray. Make that conversion safe.
+{
+  const orig = Buffer.prototype.writeInt32BE;
+  Buffer.prototype.writeInt32BE = function (value, offset) {
+    if (typeof value === 'bigint') value = Number(BigInt.asIntN(32, value));
+    else if (Array.isArray(value)) value = Number(value[1] | 0); // [hi, lo] long pair
+    return orig.call(this, value, offset);
+  };
+  try {
+    const pchat = require('prismarine-chat');
+    const origProcess = pchat.processNbtMessage;
+    pchat.processNbtMessage = msg => { try { return origProcess(msg); } catch (e) { return JSON.stringify({ text: '' }); } };
+  } catch (_) {}
+}
+const { Vec3 } = require('vec3');
+const { readAny } = require('./litematica');
+const { BotRunner } = require('./runner');
+const { PAGE } = require('./ui');
+const R = require('./rules');
+const P = require('./placement');
+const os = require('os');
+
+
+const DATA = path.join(ROOT, 'panel.json');
+const SCHEM_DIR = path.join(ROOT, 'schematics');
+const PROFILES = path.join(ROOT, 'profiles');
+fs.mkdirSync(SCHEM_DIR, { recursive: true });
+fs.mkdirSync(PROFILES, { recursive: true });
+const PORT = Number(process.env.BUILDER_PANEL_PORT || 4050);
+
+// ---------- updates (from github.com/hellllllll334/v3, branch builder-panel) ----------
+const UPDATE_BASE = process.env.PANEL_UPDATE_URL || 'https://raw.githubusercontent.com/hellllllll334/v3/builder-panel/builder-panel/';
+const VERSION = global.__panelVersion || require('./version.json').version;
+const SHELL = global.__panelShell || require('./version.json').shell || 1;
+const CODE_DIR = path.join(ROOT, 'code');
+const newerThan = global.__panelNewer || ((a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); return false; });
+const update = { current: VERSION, latest: null, available: false, needsFull: false, notes: '', checkedAt: null, error: null, installing: false };
+
+async function checkUpdate () {
+  try {
+    const r = await fetch(UPDATE_BASE + 'version.json?t=' + Date.now(), { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const m = await r.json();
+    update.latest = m.version;
+    update.notes = m.notes || '';
+    update.available = newerThan(m.version, VERSION);
+    update.needsFull = update.available && (m.shell || 1) > SHELL;
+    update.manifest = m;
+    update.error = null;
+  } catch (e) { update.error = 'could not check for updates (' + e.message + ')'; }
+  update.checkedAt = Date.now();
+  return update;
+}
+
+async function installUpdate () {
+  const m = update.manifest;
+  if (!m || !update.available) throw new Error('no update to install');
+  if (update.needsFull) throw new Error('this update needs a full download of the app');
+  update.installing = true;
+  const crypto = require('crypto');
+  const tmp = CODE_DIR + '-new';
+  fs.rmSync(tmp, { recursive: true, force: true });
+  fs.mkdirSync(tmp, { recursive: true });
+  try {
+    for (const [file, sha] of Object.entries(m.files || {})) {
+      if (!/^[\w.-]+$/.test(file)) throw new Error('bad file name in update: ' + file);
+      const r = await fetch(UPDATE_BASE + file + '?v=' + m.version, { cache: 'no-store' });
+      if (!r.ok) throw new Error(`download of ${file} failed (HTTP ${r.status})`);
+      const buf = Buffer.from(await r.arrayBuffer());
+      const got = crypto.createHash('sha256').update(buf).digest('hex');
+      if (got !== sha) throw new Error(`${file} did not download correctly (checksum), try again`);
+      fs.writeFileSync(path.join(tmp, file), buf);
+    }
+    fs.writeFileSync(path.join(tmp, 'version.json'), JSON.stringify({ version: m.version, shell: m.shell || 1 }));
+    fs.rmSync(CODE_DIR, { recursive: true, force: true });
+    fs.renameSync(tmp, CODE_DIR);
+  } catch (e) {
+    update.installing = false;
+    fs.rmSync(tmp, { recursive: true, force: true });
+    throw e;
+  }
+  note(`update ${m.version} installed - restarting`);
+  stopAll();
+  setTimeout(restartPanel, 800);
+}
+
+function restartPanel () {
+  if (typeof global.__panelRestart === 'function') return global.__panelRestart(); // desktop app
+  const { spawn } = require('child_process');
+  const args = process.pkg ? process.argv.slice(2) : process.argv.slice(1);
+  spawn(process.execPath, args, { detached: true, stdio: 'ignore', cwd: process.cwd(), env: process.env }).unref();
+  process.exit(0);
+}
+
+// build check for the exe: load everything, then exit
+if (process.argv.includes('--selftest')) {
+  const reg = require('prismarine-registry')('1.20.4');
+  if (!reg.itemsByName.elytra || !reg.blocksByName.shulker_box) throw new Error('minecraft-data missing');
+  require('mineflayer'); require('mineflayer-pathfinder'); require('prismarine-schematic');
+  require('./refill'); require('./elytra');
+  if (!PAGE.includes('6b6t Builder Panel')) throw new Error('page missing');
+  console.log('selftest ok');
+  process.exit(0);
+}
+
+const DEFAULT_SETTINGS = {
+  host: 'alt.6b6t.org, alt3.6b6t.org, alt5.6b6t.org, alt6.6b6t.org, alt2.6b6t.org',
+  port: 25565,
+  version: '1.21.11',
+  schematic: '',
+  origin: { x: 0, y: 64, z: 0 },
+  splitAxis: 'x',
+  originMode: 'litematica', // the x y z typed is Litematica's "Placement origin"
+  rotation: 'NONE',
+  mirror: 'NONE',
+  subRegions: {},
+  litematicaDir: '',
+  travelMode: 'control', // control | elytra | walk
+  speed: 0.25,
+  verticalSpeed: 0.4,
+  minFlyDistance: 40,
+  requireGlide: true,
+  openVerifyLinks: true,
+  showChat: false,
+  refillEnabled: false,
+  refillChest: { x: '', y: '', z: '' },
+  dropMode: 'away',
+  dropSpot: { x: '', y: '', z: '' },
+  elytraRestockEnabled: false,
+  elytraChest: { x: '', y: '', z: '' },
+  elytraMinDurability: 40,
+  wornElytraMode: 'chest',
+  reach: 4.5,
+  placeDelayMs: 80,
+  staggerMs: 5000,
+  joinWaitMs: 10000,
+  portalWalks: 2,
+  portalWalksPremium: 1,
+  portalTimeoutSec: 30,
+  reconnectSeconds: 20
+};
+
+let state = { settings: { ...DEFAULT_SETTINGS }, accounts: [] };
+try {
+  const saved = JSON.parse(fs.readFileSync(DATA, 'utf8'));
+  state = { settings: { ...DEFAULT_SETTINGS, ...saved.settings }, accounts: saved.accounts || [] };
+} catch (_) {}
+if (Number(state.settings.speed) > 0.29) state.settings.speed = 0.25; // older versions defaulted to 1.0, too fast for 6b6t
+const save = () => fs.writeFileSync(DATA, JSON.stringify(state, null, 2));
+
+const runners = new Map(); // account id -> BotRunner
+const events = [];          // panel-wide log
+let schemInfo = null;       // { file, size, blocks, counts }
+let buildBlocks = [];       // every block of the current build, in world coords
+let overall = null;         // full-build progress, worked out every 2s
+const rateLog = [];         // [time, blocks placed by bots]
+
+// how much of the WHOLE build is in place, using whatever any bot can currently see
+const scan = { i: 0, done: 0, unseen: 0, last: null };
+function computeOverall () {
+  if (!buildBlocks.length || !runners.size) { overall = null; scan.i = 0; scan.last = null; return; }
+  const eyes = [...runners.values()].map(r => r.bot).filter(b => b && b.entity);
+  // check up to 100k blocks per tick; big builds finish a full pass over a few ticks
+  const stop = Math.min(buildBlocks.length, scan.i + 100000);
+  for (; scan.i < stop; scan.i++) {
+    const b = buildBlocks[scan.i];
+    let seen = false, ok = false;
+    for (const bot of eyes) {
+      if (!bot.world.getColumnAt(b.pos)) continue; // not loaded for this bot
+      const id = bot.world.getBlockStateId(b.pos);
+      seen = true;
+      const st = bot.registry.blocksByStateId[id];
+      if (st && st.name === b.name) { ok = true; break; }
+    }
+    if (ok) scan.done++; else if (!seen) scan.unseen++;
+  }
+  if (scan.i >= buildBlocks.length) {
+    scan.last = { done: scan.done, unseen: scan.unseen };
+    scan.i = 0; scan.done = 0; scan.unseen = 0;
+  }
+  if (!scan.last) return; // first pass not finished yet
+  const { done, unseen } = scan.last;
+  const byBots = [...runners.values()].reduce((n, r) => n + (r.placed || 0), 0);
+  // speed over the last 5 minutes -> time left
+  const now = Date.now();
+  rateLog.push([now, byBots]);
+  while (rateLog.length && now - rateLog[0][0] > 5 * 60000) rateLog.shift();
+  let perMin = null, etaMin = null;
+  if (rateLog.length > 5 && now - rateLog[0][0] > 30000) {
+    perMin = (byBots - rateLog[0][1]) / ((now - rateLog[0][0]) / 60000);
+    const left = buildBlocks.length - done;
+    if (perMin > 0) etaMin = left / perMin;
+  }
+  overall = { done, total: buildBlocks.length, unseen, byBots, already: Math.max(0, done - byBots), perMin, etaMin };
+}
+setInterval(() => { try { computeOverall(); } catch (_) {} }, 2000);
+
+function note (msg) {
+  const line = `[${new Date().toTimeString().slice(0, 8)}] ${msg}`;
+  events.push(line);
+  if (events.length > 300) events.shift();
+  console.log(line);
+}
+
+function openUrl (url) {
+  if (process.env.NO_BROWSER || !/^https?:\/\//.test(url)) return;
+  const safe = url.replace(/["^&|<>%]/g, '');
+  const cmd = process.platform === 'win32' ? `start "" "${safe}"` : process.platform === 'darwin' ? `open "${safe}"` : `xdg-open "${safe}"`;
+  exec(cmd, () => {});
+}
+
+// ---------- Litematica placements (read from the game's config folder) ----------
+function litematicaDirs () {
+  const dirs = new Set();
+  const add = d => { try { if (d && fs.statSync(d).isDirectory()) dirs.add(d); } catch (_) {} };
+  const sub2 = (base, tail) => { try { for (const d of fs.readdirSync(base)) add(path.join(base, d, ...tail)); } catch (_) {} };
+  if (state.settings.litematicaDir) add(state.settings.litematicaDir);
+  const appdata = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
+  const home = os.homedir();
+  add(path.join(appdata, '.minecraft', 'config', 'litematica'));
+  add(path.join(home, '.minecraft', 'config', 'litematica'));
+  add(path.join(home, 'Library', 'Application Support', 'minecraft', 'config', 'litematica'));
+  sub2(path.join(appdata, 'PrismLauncher', 'instances'), ['.minecraft', 'config', 'litematica']);
+  sub2(path.join(appdata, 'PrismLauncher', 'instances'), ['minecraft', 'config', 'litematica']);
+  sub2(path.join(appdata, 'ModrinthApp', 'profiles'), ['config', 'litematica']);
+  sub2(path.join(appdata, 'com.modrinth.theseus', 'profiles'), ['config', 'litematica']);
+  sub2(path.join(home, 'curseforge', 'minecraft', 'Instances'), ['config', 'litematica']);
+  sub2(path.join(appdata, '.minecraft', 'versions'), ['config', 'litematica']);
+  sub2(path.join(home, '.lunarclient', 'profiles', 'vanilla'), ['config', 'litematica']);
+  sub2(path.join(appdata, 'MultiMC', 'instances'), ['.minecraft', 'config', 'litematica']);
+  return [...dirs];
+}
+
+function readPlacements () {
+  const out = [];
+  for (const dir of litematicaDirs()) {
+    let files = [];
+    try { files = fs.readdirSync(dir).filter(f => /^litematica.*\.json$/i.test(f)); } catch (_) {}
+    for (const f of files) {
+      const file = path.join(dir, f);
+      let j; try { j = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (_) { continue; }
+      const list = Array.isArray(j.placements) ? j.placements : (j.placements && Array.isArray(j.placements.placements) ? j.placements.placements : []);
+      list.forEach((pl, i) => {
+        if (!pl || !Array.isArray(pl.origin)) return;
+        const subRegions = {};
+        for (const sp of pl.placements || []) {
+          const q = sp.placement || {};
+          if (sp.name && Array.isArray(q.pos)) subRegions[sp.name] = { pos: q.pos, rotation: q.rotation || 'NONE', mirror: q.mirror || 'NONE' };
+        }
+        let mtime = 0; try { mtime = fs.statSync(file).mtimeMs; } catch (_) {}
+        out.push({
+          id: Buffer.from(file + '#' + i).toString('base64url'),
+          world: (f.replace(/^litematica_?/i, '').replace(/\.json$/i, '').replace(/_dim_(minecraft_)?/, ' · ').replace(/the_nether/, 'nether').replace(/the_end/, 'end')) || 'singleplayer',
+          name: pl.name || path.basename(pl.schematic || ''),
+          schematicPath: pl.schematic,
+          schematicFound: !!(pl.schematic && fs.existsSync(pl.schematic)),
+          origin: { x: pl.origin[0], y: pl.origin[1], z: pl.origin[2] },
+          rotation: pl.rotation || 'NONE',
+          mirror: pl.mirror || 'NONE',
+          subRegions,
+          enabled: pl.enabled !== false,
+          mtime
+        });
+      });
+    }
+  }
+  return out.sort((a, b) => b.mtime - a.mtime);
+}
+
+function listSchematics () {
+  return fs.readdirSync(SCHEM_DIR).filter(f => /\.(litematic|litematica|schem|schematic)$/i.test(f));
+}
+
+async function loadSchematic () {
+  const s = state.settings;
+  if (!s.schematic) throw new Error('pick a schematic first');
+  const file = path.join(SCHEM_DIR, path.basename(s.schematic));
+  const schem = await readAny(file, s.version);
+  const counts = {};
+  for (const b of schem.blocks) counts[b.name] = (counts[b.name] || 0) + 1;
+  schemInfo = { file: s.schematic, size: schem.size.toString(), blocks: schem.blocks.length, counts };
+  return schem;
+}
+
+// split blocks into n strips along x or z, each with about the same number of blocks
+function splitBlocks (blocks, n, axis) {
+  const sorted = [...blocks].sort((a, b) => a.pos[axis] - b.pos[axis]);
+  const parts = Array.from({ length: n }, () => []);
+  const per = Math.ceil(sorted.length / n);
+  let part = 0;
+  for (let i = 0; i < sorted.length; i++) {
+    // keep a whole column together so strips don't share a coordinate
+    if (parts[part].length >= per && part < n - 1 && sorted[i].pos[axis] !== sorted[i - 1].pos[axis]) part++;
+    parts[part].push(sorted[i]);
+  }
+  return parts;
+}
+
+async function startAll () {
+  stopAll();
+  const accounts = state.accounts.filter(a => a.enabled !== false && a.username);
+  if (!accounts.length) throw new Error('add at least one account');
+  if (accounts.length > 3) note(`warning: 6b6t allows 3 accounts per IP; ${accounts.length} are ticked, so some will be kicked with "connected account limit"`);
+  const schem = await loadSchematic();
+  const s = state.settings;
+  // put every block where Litematica shows it (origin, rotation, mirror, sub-regions)
+  // the upper half of doors, bed heads etc. appear on their own; water/lava/portals aren't placed
+  const all = P.placeBlocks(schem, s);
+  const world = all.filter(b => R.clickFor(b.name, b.props));
+  if (world.length < all.length) note(`${all.length - world.length} blocks are placed automatically or skipped (door tops, bed heads, liquids, portals)`);
+  const axis = s.splitAxis === 'z' ? 'z' : 'x';
+  buildBlocks = world;
+  scan.i = 0; scan.done = 0; scan.unseen = 0; scan.last = null; rateLog.length = 0;
+  const parts = splitBlocks(world, accounts.length, axis);
+  const settings = { ...s, profilesFolder: PROFILES };
+  if (String(s.version).startsWith('1.20') && /6b6t/i.test(s.host)) note('note: 6b6t runs 1.21.11 - change Version in Server settings if bots get "wrong version"');
+  note(`starting ${accounts.length} bot(s) on ${s.schematic}: ${world.length} blocks, split along ${axis}`);
+  accounts.forEach((acc, i) => {
+    const r = new BotRunner(acc, settings, { blocks: parts[i] });
+    r.on('log', note);
+    r.on('verify', url => { if (state.settings.openVerifyLinks) openUrl(url); });
+    runners.set(acc.id, r);
+    setTimeout(() => { if (runners.get(acc.id) === r) r.start(); }, i * (Number(s.staggerMs) || 0));
+  });
+}
+
+function stopAll () {
+  for (const r of runners.values()) r.stop();
+  if (runners.size) note('stopped all bots');
+  runners.clear();
+}
+
+function publicState () {
+  return {
+    settings: state.settings,
+    accounts: state.accounts.map(a => ({ id: a.id, username: a.username, auth: a.auth, enabled: a.enabled !== false, hasPassword: !!a.password })),
+    bots: Object.fromEntries([...runners].map(([id, r]) => [id, r.info()])),
+    schematics: listSchematics(),
+    schematic: schemInfo,
+    overall,
+    update: { current: update.current, latest: update.latest, available: update.available, needsFull: update.needsFull, notes: update.notes, error: update.error, installing: update.installing },
+    events: events.slice(-120)
+  };
+}
+
+function readBody (req, limit = 64 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = []; let size = 0;
+    req.on('data', c => { size += c.length; if (size > limit) { reject(new Error('too big')); req.destroy(); } else chunks.push(c); });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+const send = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://localhost');
+  try {
+    if (req.method === 'GET' && url.pathname === '/') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(PAGE);
+    }
+    if (req.method === 'GET' && url.pathname === '/api/state') return send(res, 200, publicState());
+    if (req.method === 'GET' && url.pathname === '/api/export') {
+      // everything needed to move to another copy of the panel: settings, accounts, premium logins
+      const profiles = {};
+      const walk = (dir, rel) => {
+        for (const f of fs.readdirSync(dir)) {
+          const full = path.join(dir, f), r = rel ? rel + '/' + f : f;
+          if (fs.statSync(full).isDirectory()) walk(full, r);
+          else profiles[r] = fs.readFileSync(full).toString('base64');
+        }
+      };
+      try { walk(PROFILES, ''); } catch (_) {}
+      const out = { kind: '6b6t-builder-settings', version: 1, exportedAt: new Date().toISOString(), settings: state.settings, accounts: state.accounts, profiles };
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Disposition': 'attachment; filename="6b6t-builder-settings.json"' });
+      note(`exported settings (${state.accounts.length} accounts, ${Object.keys(profiles).length} premium login files)`);
+      return res.end(JSON.stringify(out, null, 2));
+    }
+    if (req.method === 'GET' && url.pathname === '/api/litematica') return send(res, 200, { dirs: litematicaDirs(), placements: readPlacements() });
+    if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
+
+    if (url.pathname === '/api/import') {
+      let j;
+      try { j = JSON.parse((await readBody(req, 50 * 1024 * 1024)).toString('utf8')); } catch (_) { return send(res, 400, { error: 'that is not a settings file' }); }
+      // accepts an export from this panel, or an old panel.json
+      if (!j || (!j.settings && !j.accounts)) return send(res, 400, { error: 'that file has no settings or accounts in it' });
+      stopAll();
+      if (j.settings) state.settings = { ...DEFAULT_SETTINGS, ...j.settings };
+      if (Number(state.settings.speed) > 0.29) state.settings.speed = 0.25;
+      if (Array.isArray(j.accounts)) state.accounts = j.accounts.filter(a => a && (a.username || a.auth === 'microsoft'));
+      let files = 0;
+      for (const [rel, b64] of Object.entries(j.profiles || {})) {
+        const target = path.join(PROFILES, ...String(rel).split('/').filter(x => x && x !== '..'));
+        if (!target.startsWith(PROFILES)) continue;
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(target, Buffer.from(b64, 'base64'));
+        files++;
+      }
+      save();
+      note(`imported settings: ${state.accounts.length} accounts${files ? `, ${files} premium login files` : ''}`);
+      if (state.settings.schematic && !fs.existsSync(path.join(SCHEM_DIR, path.basename(state.settings.schematic)))) {
+        note(`the schematic "${state.settings.schematic}" isn't in this copy's schematics folder yet - upload it or use your Litematica placement`);
+      } else await loadSchematic().catch(() => {});
+      return send(res, 200, { ok: true, accounts: state.accounts.length, profiles: files });
+    }
+
+    if (url.pathname === '/api/upload') {
+      const name = path.basename(url.searchParams.get('name') || '');
+      if (!/\.(litematic|litematica|schem|schematic)$/i.test(name)) return send(res, 400, { error: 'use a .litematic or .schem file' });
+      fs.writeFileSync(path.join(SCHEM_DIR, name), await readBody(req));
+      state.settings.schematic = name; save();
+      note('uploaded ' + name);
+      await loadSchematic().catch(e => note('schematic problem: ' + e.message));
+      return send(res, 200, { ok: true });
+    }
+
+    const body = JSON.parse((await readBody(req, 1024 * 1024)).toString() || '{}');
+    switch (url.pathname) {
+      case '/api/settings': {
+        const s = state.settings;
+        for (const k of Object.keys(DEFAULT_SETTINGS)) if (k in body) s[k] = body[k];
+        if ('schematic' in body && !('subRegions' in body)) s.subRegions = {};
+        save();
+        if ('schematic' in body) await loadSchematic().catch(e => note('schematic problem: ' + e.message));
+        return send(res, 200, { ok: true });
+      }
+      case '/api/account/add': {
+        const username = String(body.username || '').trim();
+        if (!username && body.auth !== 'microsoft') return send(res, 400, { error: 'enter a username' });
+        state.accounts.push({
+          id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+          username: username || 'premium' + (state.accounts.length + 1),
+          password: body.auth === 'microsoft' ? '' : String(body.password || ''),
+          auth: body.auth === 'microsoft' ? 'microsoft' : 'offline',
+          enabled: true
+        });
+        save();
+        return send(res, 200, { ok: true });
+      }
+      case '/api/account/remove': {
+        const r = runners.get(body.id); if (r) { r.stop(); runners.delete(body.id); }
+        state.accounts = state.accounts.filter(a => a.id !== body.id); save();
+        return send(res, 200, { ok: true });
+      }
+      case '/api/account/toggle': {
+        const a = state.accounts.find(a => a.id === body.id); if (a) { a.enabled = !!body.enabled; save(); }
+        return send(res, 200, { ok: true });
+      }
+      case '/api/litematica/use': {
+        const pl = readPlacements().find(x => x.id === body.id);
+        if (!pl) return send(res, 400, { error: 'placement not found - save it in Litematica first' });
+        if (!pl.schematicFound) return send(res, 400, { error: 'the schematic file for this placement is missing: ' + pl.schematicPath });
+        const name = path.basename(pl.schematicPath);
+        fs.copyFileSync(pl.schematicPath, path.join(SCHEM_DIR, name));
+        Object.assign(state.settings, { schematic: name, origin: pl.origin, rotation: pl.rotation, mirror: pl.mirror, subRegions: pl.subRegions, originMode: 'litematica' });
+        save();
+        note(`using Litematica placement "${pl.name}": ${name} at ${pl.origin.x} ${pl.origin.y} ${pl.origin.z}, rotation ${pl.rotation}, mirror ${pl.mirror}`);
+        await loadSchematic().catch(e => note('schematic problem: ' + e.message));
+        return send(res, 200, { ok: true });
+      }
+      case '/api/update/check': await checkUpdate(); return send(res, 200, { ok: true, update });
+      case '/api/update/install': await installUpdate(); return send(res, 200, { ok: true });
+      case '/api/start': await startAll(); return send(res, 200, { ok: true });
+      case '/api/stop': stopAll(); return send(res, 200, { ok: true });
+      case '/api/bot/stop': { const r = runners.get(body.id); if (r) r.stop(); return send(res, 200, { ok: true }); }
+      case '/api/bot/restock': { const r = runners.get(body.id); return send(res, 200, { ok: !!(r && r.requestRestock()) }); }
+      case '/api/restock': { let n = 0; for (const r of runners.values()) if (r.requestRestock()) n++; note(`restock requested for ${n} bot(s)`); return send(res, 200, { ok: true, bots: n }); }
+      case '/api/bot/chat': { const r = runners.get(body.id); return send(res, 200, { ok: !!(r && r.say(body.text)) }); }
+      case '/api/bot/start': { const r = runners.get(body.id); if (r) r.start(); return send(res, 200, { ok: true }); }
+      default: return send(res, 404, { error: 'not found' });
+    }
+  } catch (e) {
+    note('error: ' + e.message);
+    return send(res, 400, { error: e.message });
+  }
+});
+
+let port = PORT;
+server.on('error', e => {
+  if (e.code === 'EADDRINUSE' && port < PORT + 10) {
+    console.log(`port ${port} is busy (is the panel already open?), trying ${port + 1}`);
+    port++;
+    setTimeout(() => server.listen(port, '127.0.0.1'), 200);
+  } else if (!started) fatal(e);
+});
+server.listen(port, '127.0.0.1');
+server.on('listening', () => {
+  started = true;
+  global.__panelPort = port;
+  const url = `http://localhost:${port}`;
+  note(`panel running at ${url} (keep this window open)`);
+  if (state.settings.schematic) loadSchematic().catch(() => {});
+  if (!process.env.PANEL_APP) openUrl(url);
+  note(`version ${VERSION}${global.__panelCodeDir && global.__panelCodeDir !== __dirname ? ' (updated)' : ''}`);
+  if (!process.env.PANEL_NO_UPDATE) {
+    checkUpdate().then(u => { if (u.available) note(`update available: ${u.latest}${u.needsFull ? ' (needs a full download)' : ' - press Install in the banner'}`); });
+    setInterval(checkUpdate, 30 * 60000);
+  }
+});
+
+
+process.on('unhandledRejection', e => note('crash avoided: ' + (e && e.message)));
