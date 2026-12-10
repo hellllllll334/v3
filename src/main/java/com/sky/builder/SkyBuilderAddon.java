@@ -1,8 +1,11 @@
 package com.sky.builder;
 
 import com.mojang.logging.LogUtils;
+import com.sky.builder.commands.PanelCommand;
+import com.sky.builder.modules.PanelLink;
 import com.sky.builder.modules.SkyBuilder;
 import meteordevelopment.meteorclient.addons.MeteorAddon;
+import meteordevelopment.meteorclient.commands.Commands;
 import meteordevelopment.meteorclient.systems.modules.Category;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import net.minecraft.item.Items;
@@ -16,6 +19,8 @@ public class SkyBuilderAddon extends MeteorAddon {
     public void onInitialize() {
         LOG.info("Loading Sky Builder");
         Modules.get().add(new SkyBuilder());
+        Modules.get().add(new PanelLink());
+        Commands.add(new PanelCommand());
     }
 
     @Override
