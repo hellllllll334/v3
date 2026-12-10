@@ -169,6 +169,10 @@ const DEFAULT_SETTINGS = {
 };
 
 let state = { settings: { ...DEFAULT_SETTINGS }, accounts: [] };
+let settingsRev = 0;   // bumped when something other than the page changes settings (the Meteor addon)
+let player = null;     // your position, sent by the Meteor addon: { name, x, y, z, dim, at }
+let lastPlacementKey = '';
+const dimName = d => String(d || '').replace(/^minecraft:/, '').replace(/^the_/, '');
 try {
   const saved = JSON.parse(fs.readFileSync(DATA, 'utf8'));
   state = { settings: { ...DEFAULT_SETTINGS, ...saved.settings }, accounts: saved.accounts || [] };
@@ -477,6 +481,59 @@ function stopAll () {
   runners.clear();
 }
 
+const intOk = v => Number.isInteger(v) && Math.abs(v) < 30000000;
+async function clientMessage (m) {
+  const s = state.settings;
+  switch (m && m.type) {
+    case 'hello':
+      return { ok: true, version: panelVersion(), bots: runners.size };
+    case 'pos': {
+      if (![m.x, m.y, m.z].every(Number.isFinite)) return { error: 'bad position' };
+      player = { name: String(m.name || 'you').slice(0, 16), x: Math.floor(m.x), y: Math.floor(m.y), z: Math.floor(m.z), dim: dimName(m.dim), at: Date.now() };
+      return { ok: true };
+    }
+    case 'chest': {
+      const which = m.which === 'elytra' ? 'elytra' : m.which === 'refill' ? 'refill' : m.which === 'drop' ? 'drop' : null;
+      if (!which || ![m.x, m.y, m.z].every(intOk)) return { error: 'bad chest' };
+      const at = { x: m.x, y: m.y, z: m.z };
+      if (which === 'refill') Object.assign(s, { refillChest: at, refillEnabled: true });
+      else if (which === 'elytra') Object.assign(s, { elytraChest: at, elytraRestockEnabled: true });
+      else s.dropSpot = at;
+      save(); settingsRev++;
+      const label = which === 'drop' ? 'shulker drop spot' : which + ' chest';
+      note(`${label} set to ${at.x} ${at.y} ${at.z} from Minecraft`);
+      return { ok: true, message: `${label} set to ${at.x} ${at.y} ${at.z}` };
+    }
+    case 'placement': {
+      const o = m.origin || {};
+      const ROT = ['NONE', 'CLOCKWISE_90', 'CLOCKWISE_180', 'COUNTERCLOCKWISE_90'], MIR = ['NONE', 'LEFT_RIGHT', 'FRONT_BACK'];
+      if (![o.x, o.y, o.z].every(intOk) || !ROT.includes(m.rotation) || !MIR.includes(m.mirror)) return { error: 'bad placement' };
+      const file = String(m.file || '');
+      if (!/\.(litematic|schem|schematic)$/i.test(file) || !fs.existsSync(file)) return { error: 'schematic file not found: ' + file };
+      const subRegions = {};
+      for (const [k, v] of Object.entries(m.subRegions || {})) {
+        if (Array.isArray(v.pos) && v.pos.length === 3 && v.pos.every(intOk) && ROT.includes(v.rotation) && MIR.includes(v.mirror)) subRegions[String(k)] = { pos: v.pos, rotation: v.rotation, mirror: v.mirror };
+      }
+      let mtime = 0; try { mtime = fs.statSync(file).mtimeMs; } catch (_) {}
+      const key = JSON.stringify([file, mtime, o, m.rotation, m.mirror, subRegions]);
+      if (key === lastPlacementKey) return { ok: true, same: true };
+      const name = path.basename(file);
+      const sameAsNow = s.schematic === name && s.origin && +s.origin.x === o.x && +s.origin.y === o.y && +s.origin.z === o.z && s.rotation === m.rotation && s.mirror === m.mirror && JSON.stringify(s.subRegions || {}) === JSON.stringify(subRegions);
+      lastPlacementKey = key;
+      fs.copyFileSync(file, path.join(SCHEM_DIR, name));
+      if (sameAsNow && schemInfo && schemInfo.file === name) return { ok: true, same: true };
+      Object.assign(s, { schematic: name, origin: { x: o.x, y: o.y, z: o.z }, rotation: m.rotation, mirror: m.mirror, subRegions, originMode: 'litematica' });
+      save(); settingsRev++;
+      note(`Litematica placement "${String(m.name || name).slice(0, 60)}" from Minecraft: ${name} at ${o.x} ${o.y} ${o.z}, rotation ${m.rotation}, mirror ${m.mirror}`);
+      await loadSchematic().catch(e => note('schematic problem: ' + e.message));
+      if (runners.size) note('the bots are still building the old placement - press Stop then Start to use the new one');
+      return { ok: true, message: `placement sent: ${name} at ${o.x} ${o.y} ${o.z}` };
+    }
+    default:
+      return { error: 'unknown message' };
+  }
+}
+
 function publicState () {
   return {
     settings: { ...state.settings, discordToken: state.settings.discordToken ? '••••••••' + String(state.settings.discordToken).slice(-4) : '' },
@@ -485,6 +542,8 @@ function publicState () {
     schematics: listSchematics(),
     schematic: schemInfo,
     overall,
+    settingsRev,
+    player: player && Date.now() - player.at < 15000 ? player : null,
     update: { current: update.current, latest: update.latest, available: update.available, needsFull: update.needsFull, notes: update.notes, error: update.error, installing: update.installing },
     events: events.slice(-120)
   };
@@ -607,6 +666,18 @@ const server = http.createServer(async (req, res) => {
         note(`using Litematica placement "${pl.name}": ${name} at ${pl.origin.x} ${pl.origin.y} ${pl.origin.z}, rotation ${pl.rotation}, mirror ${pl.mirror}`);
         await loadSchematic().catch(e => note('schematic problem: ' + e.message));
         return send(res, 200, { ok: true });
+      }
+      case '/api/client': {
+        // messages from the Sky Builder Meteor addon (Panel Link module / .panel command)
+        if (req.headers['x-panel-client'] !== 'sky-builder') return send(res, 403, { error: 'not allowed' });
+        return send(res, 200, await clientMessage(body));
+      }
+      case '/api/come': {
+        if (!player || Date.now() - player.at > 15000) return send(res, 400, { error: 'no position from the Meteor addon - turn on Panel Link in game' });
+        let n = 0;
+        for (const r of runners.values()) if (r.requestComeTo(player)) n++;
+        note(`sending ${n} bot(s) to you at ${player.x} ${player.y} ${player.z}`);
+        return send(res, 200, { ok: true, bots: n });
       }
       case '/api/discord/test': {
         const on = Object.entries(state.settings.discordEvents || {}).filter(([, v]) => v !== false).map(([k]) => LOOK[k] ? LOOK[k].icon + ' ' + LOOK[k].name : k);

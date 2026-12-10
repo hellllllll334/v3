@@ -1,20 +1,20 @@
 {
-  "version": "3.5.0",
+  "version": "3.6.0",
   "shell": 1,
-  "notes": "Discord alerts look much better: coloured embeds with an icon for each alert, the bot's position, progress bars for its part and the whole build, a clickable verify link, the list of missing blocks, and how long the build took.",
+  "notes": "Works with the new Panel Link module in the Sky Builder Meteor addon: your Litematica placement, refill/elytra chests (.panel refill / .panel elytra) and your position come straight from the game. New 'Bring bots to me' button.",
   "files": {
     "efly.js": "7950581964037909a9f38a2b868a1bc06b7cf5c82a20c7c43ba3d066a9d57fca",
     "elytra.js": "fb277dd683aecb7210f3517faeadbb55ac9588a94bf88cc921211f206498ae36",
     "joinguard.js": "1145f4ce826a111ef0ab4ee41cedb63cedc86b8a94324ea645eef14ea05acd65",
     "litematica.js": "a4bcd16f972f83b85e07f4ddc11edf0cedd7a45e7150ad68ad8f3cb53ea16a9e",
     "nbtlite.js": "461a806630a064be2c5cd6f74f9d26235881d2d0b777e5fb0edf72e68e1c5814",
-    "panel.js": "c18054f8fb953dcb10a89a3baab36b7c1f137790f86e20949f1f1b2e26566713",
+    "panel.js": "ecd7bba54cf74a3624f9bc749753698aebce1de74b3f600c4f7885c6da10b5c9",
     "placement.js": "fdb4b80b9e74f3e4775c3be098fa160ab2e43d1682cd5f8c43195600759fb4d6",
     "protofix.js": "a91598efcff97808a8850c386b480ff86b78eceec3646a71cace8e2faa1a79c7",
-    "refill.js": "805846b5f40747e4b8a69c6d264d5c1b7af521d302e951a9940d04cd08c5a4f1",
+    "refill.js": "78f2342fb8228c46722675d58d75d56c209f49224f178e8aa6e2337ffd15c1ee",
     "rules.js": "3605d6e93a252d3b0783fa0681275e8007a6797087c867a36360b1b5eb4e5506",
-    "runner.js": "fc6d385220711f01f494b7b94439747378c993bceecd480dd1c89bd620eef53c",
+    "runner.js": "4c8a9a5271f6a215d34adedee421a3db272947d3bda68992d7d600a294ea51d3",
     "survival.js": "0f797a9d065f6de554e9845088903697c852b9dc774cf9bad82b9c0714f675c3",
-    "ui.js": "f836859d953b56ad2bb605d62c12757061782b32a6f8fed43b3fec131490f46e"
+    "ui.js": "cf1e6830e43f84c1ed2075aa8d1e60c5bcfae88268e4881e9d2251b7545562a2"
   }
 }

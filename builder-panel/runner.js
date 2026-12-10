@@ -64,6 +64,40 @@ class BotRunner extends EventEmitter {
   // extra: { detail, link, reason, blocks } - shown nicely in Discord
   alert (kind, text, extra = {}) { this.emit('alert', kind, text, this.account.username, extra); }
 
+  // "Bring bots to me" button: fly/walk to the player (position from the Meteor addon)
+  requestComeTo (p) {
+    const bot = this.bot;
+    if (!bot || !bot.entity) return false;
+    const myDim = String(bot.game && bot.game.dimension || '').replace(/^minecraft:/, '').replace(/^the_/, '');
+    if (p.dim && myDim && p.dim !== myDim) { this.log(`can't come to you: you're in the ${p.dim}, I'm in the ${myDim}`); return false; }
+    this._comeTo = { x: p.x, y: p.y, z: p.z };
+    if (!this._building) this.comeNow().catch(e => this.log('come to you: ' + e.message)); // not in the build loop: go straight away
+    return true;
+  }
+
+  async comeNow () {
+    const c = this._comeTo; this._comeTo = null;
+    if (!c || !this.bot) return;
+    const { Vec3 } = require('vec3');
+    const { travel } = require('./refill');
+    const target = new Vec3(c.x, c.y, c.z);
+    // you might be in the air: aim for the first solid block under you
+    let ground = target.clone();
+    for (let i = 0; i < 64; i++) {
+      const b = this.bot.blockAt(ground.offset(0, -1, 0));
+      if (!b || b.boundingBox === 'block') break;
+      ground = ground.offset(0, -1, 0);
+    }
+    const before = this.status;
+    this.setStatus('coming to you');
+    this.log(`coming to you at ${c.x} ${c.y} ${c.z} (${Math.round(this.bot.entity.position.distanceTo(target))}m away)`);
+    try { await travel(this, ground); } catch (e) { this.log('got as close as I could: ' + e.message); }
+    const d = this.bot && this.bot.entity ? Math.round(this.bot.entity.position.distanceTo(target)) : '?';
+    this.log(`here (${d}m from you)` + (this._building ? ', waiting 20s then back to building' : ''));
+    if (this._building) { await sleep(20000); this.setStatus('building'); }
+    else this.setStatus(this.done ? 'done' : before);
+  }
+
   // "Restock" button: go to the chests now, not only when something runs out
   requestRestock () {
     if (!this.bot) { this.log('not connected - press Start first'); return false; }
@@ -199,10 +233,11 @@ class BotRunner extends EventEmitter {
       const through = await this.walkPortals(bot).catch(e => { this.log('portal walk error: ' + e.message); return false; });
       if (!through) { this.log('could not get through the portals, reconnecting'); try { bot.quit(); } catch (_) {} return; }
       this.failures = 0; this.failsOnServer = 0; this.silentHolds = 0; // made it in
+      this._building = true;
       this.run().catch(e => {
         this.log('build error: ' + e.message);
         if (bot === this.bot) try { bot.quit(); } catch (_) {}
-      });
+      }).finally(() => { if (bot === this.bot || !this.bot) this._building = false; });
     });
 
     bot.on('kicked', r => {
@@ -620,6 +655,7 @@ class BotRunner extends EventEmitter {
         if (there > 0) this.log(`${there} of ${total} blocks are already placed correctly, skipping those`);
       }
       if (this.survival) await this.survival.maybeEat().catch(() => {});
+      if (this._comeTo) { await this.comeNow().catch(e => this.log('come to you: ' + e.message)); continue; }
       if (this._restockNow) {
         this._restockNow = false;
         if (this.s.elytraRestockEnabled) {

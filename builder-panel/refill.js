@@ -349,4 +349,4 @@ async function restockElytra (runner) {
   }, '_elytraLock');
 }
 
-module.exports = { refillFromChest, shulkerContents, isShulker, needsElytra, restockElytra, elytraLeft, currentElytra };
+module.exports = { travel, refillFromChest, shulkerContents, isShulker, needsElytra, restockElytra, elytraLeft, currentElytra };

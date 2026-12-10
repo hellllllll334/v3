@@ -146,6 +146,11 @@ const PAGE = `<!DOCTYPE html>
     <button class="stop big" onclick="post('/api/stop')">■ Stop</button>
   </section>
 
+  <section class="card" id="you" style="display:none">
+    <div class="row"><span class="grow" id="youText"></span>
+    <button class="small" onclick="post('/api/come').then(j => j && j.bots != null && toast(j.bots ? 'sending ' + j.bots + ' bot(s) to you' : 'no bots are in game'))" title="Every bot in game flies or walks to where you are">📍 Bring bots to me</button></div>
+  </section>
+
   <section class="card" id="overall" style="display:none">
     <div class="row"><b class="grow">Overall</b><span class="muted" id="ovText"></span></div>
     <div class="row" style="margin-top:4px"><span class="pct big" id="ovPct">0%</span></div>
@@ -262,7 +267,7 @@ const PAGE = `<!DOCTYPE html>
 <div class="toast" id="toast"></div>
 
 <script>
-let S = null, formLoaded = false;
+let S = null, formLoaded = false, lastRev = 0;
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
@@ -407,7 +412,10 @@ function pillFor (st) {
 }
 
 function render () {
-  if (!formLoaded && !$('settings').contains(document.activeElement)) fillForm();
+  if ((!formLoaded || S.settingsRev !== lastRev) && !$('settings').contains(document.activeElement)) { lastRev = S.settingsRev; fillForm(); }
+  const me = S.player;
+  $('you').style.display = me ? '' : 'none';
+  if (me) $('youText').innerHTML = '<b>' + esc(me.name) + '</b> <span class="muted">(you, from Meteor)</span> · ' + me.x + ' ' + me.y + ' ' + me.z + ' · ' + esc(me.dim || '?');
   const sc = S.schematic;
   $('schemInfo').innerHTML = sc ? '<b>' + esc(sc.file) + '</b> · ' + sc.blocks + ' blocks · size ' + esc(sc.size) +
     '<br>' + Object.entries(sc.counts).sort((a,b) => b[1]-a[1]).slice(0, 8).map(([n,c]) => esc(n) + ' ×' + c).join(', ') : 'no schematic loaded';
