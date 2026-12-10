@@ -262,7 +262,13 @@ async function controlFlyTo (bot, target, opts = {}) {
     const h = Math.hypot(d.x, d.z);
     // short legs that end inside loaded chunks, in open air (the path planner can't see unloaded chunks)
     let leg = target;
-    if (h > 24) {
+    // a big climb: go straight up first, then across. A diagonal climb cuts through any hill in between.
+    let climbing = false;
+    if (target.y - p.y > 6 && h > 3) {
+      const top = Math.floor(target.y) + 2;
+      if (columnClear(bot, p, Math.floor(p.y) + 1, top + 1)) { leg = new Vec3(p.x, top, p.z); climbing = true; }
+    }
+    if (!climbing && h > 24) {
       let len = 24, found = null;
       while (len >= 6 && !found) {
         let c = new Vec3(p.x + d.x * (len / h), Math.max(target.y, p.y), p.z + d.z * (len / h));
@@ -317,6 +323,14 @@ async function controlFlyTo (bot, target, opts = {}) {
           }
           bot.emit('elytraNote', `flight: no air path from ${bot.entity.position.floored()} (in ${here ? here.name : 'unloaded'}) to ${leg.floored()} (${there ? there.name : 'unloaded'}); first thing in the way: ${blocker}`);
         }
+        // blocked by something: climb straight up and try again from higher
+        if (fails <= 4 && bot.entity.position.y < Math.max(target.y, p.y) + 60) {
+          const from = bot.entity.position;
+          if (columnClear(bot, from, Math.floor(from.y) + 1, Math.floor(from.y) + 17)) {
+            bot.emit('elytraNote', `climbing 16 blocks to get over it`);
+            try { if (!ef.flying) await ef.reopen(); await ef.moveTo(from.offset(0, 16, 0), { timeoutMs: 30000 }); continue; } catch (_) {}
+          }
+        }
         if (fails >= 3) {
           // can't plan from here: walk a bit instead of retrying instantly
           await landNow(bot);
@@ -337,6 +351,16 @@ async function controlFlyTo (bot, target, opts = {}) {
   const arrived = !!bot.entity && bot.entity.position.distanceTo(target) <= cfg.arriveDistance + 0.5;
   if (!cfg.hover) await landNow(bot);
   return arrived;
+}
+
+// all air (passable and loaded) straight above p from y0 to y1?
+function columnClear (bot, p, y0, y1) {
+  const x = Math.floor(p.x), z = Math.floor(p.z);
+  for (let y = y0; y <= y1; y++) {
+    const b = bot.blockAt(new Vec3(x, y, z));
+    if (!b || !passable(b)) return false;
+  }
+  return true;
 }
 
 async function landNow (bot) {

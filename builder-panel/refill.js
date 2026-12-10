@@ -326,6 +326,15 @@ async function refillFromChest (runner, need) {
     runner.log(`refilling: need ${wanted.slice(0, 6).map(n => `${need[n]} ${n}`).join(', ')}${wanted.length > 6 ? '…' : ''}`);
     await travel(runner, chestPos);
 
+    // didn't get there (flight/walk failed): don't try to open a chest 100 blocks away
+    const away = bot.entity.position.distanceTo(chestPos.offset(0.5, 0.5, 0.5));
+    if (away > 5) {
+      runner._chestUnreachable = true;
+      runner.log(`couldn't get to the refill chest, still ${Math.round(away)} blocks away`);
+      runner.setStatus('building');
+      return 0;
+    }
+    runner._chestUnreachable = false;
     const chest = bot.blockAt(chestPos);
     if (!chest || !/chest|barrel|shulker_box/.test(chest.name)) {
       runner.log(chest ? `no chest at ${chestPos} (there is ${chest.name}) — check the refill chest coords` : `couldn't get to the refill chest, still ${Math.round(bot.entity.position.distanceTo(chestPos))} blocks away`);

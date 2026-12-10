@@ -780,6 +780,15 @@ class BotRunner extends EventEmitter {
           const got = await refillFromChest(this, need).catch(e => { this.log('refill error: ' + e.message); return 0; });
           if (got > 0) { this.missing = {}; continue; }
         }
+        if (miss.length && this._chestUnreachable) {
+          this.setStatus("can't reach refill chest");
+          this.alert('chest', `${this.account.username} can't get to the refill chest`, { reason: 'Refill chest', detail: 'It tried to fly or walk there and couldn\'t. Check nothing blocks the way, or move the chest somewhere easier to reach.', blocks: miss });
+          this.log(`out of: ${miss.slice(0, 8).join(', ')}${miss.length > 8 ? '…' : ''}, and I couldn't get to the refill chest. Trying again in 60s`);
+          this.missing = {};
+          await sleep(60000);
+          this.setStatus('building');
+          continue;
+        }
         if (miss.length) {
           this.setStatus('missing blocks');
           this.alert('missing', `${this.account.username} is out of: ${miss.join(', ')}`, { blocks: miss, detail: this.s.refillEnabled ? 'The refill chest has none of these either.' : 'Put them in its inventory, or turn on the refill chest.' });
