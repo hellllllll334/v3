@@ -49,7 +49,7 @@ function freeFor(bot, pos) {
 }
 
 // What 6b6t accepts for a glide (from your friend's efly.js, which flies there):
-const MAX_SPEED = 0.29;   // blocks/tick sideways
+const MAX_SPEED = 1.0;    // blocks/tick sideways (the speed adapts: slower after a setback, back up when smooth)
 const CLIMB = 0.06;       // blocks/tick up - an elytra can't climb fast without rockets
 const CRUISE_SINK = 0.01; // sink a little while flying level, like a real glide
 const HOLD_SINK = 0.004;  // and a tiny bit while hovering
@@ -169,7 +169,7 @@ function detachControl(bot) {
 }
 
 const CONTROL_DEFAULTS = {
-  speed: 0.25,         // blocks per tick sideways (max 0.29 on 6b6t = about 5-6 blocks/s)
+  speed: 0.6,          // blocks per tick sideways (0.6 = 12 blocks/s); drops by itself if 6b6t pulls the bot back
   verticalSpeed: 0.4,  // blocks per tick down (climbing is always slow)
   minSpeed: 0.1,       // never slow below this after rubberbands
   arriveDistance: 1.0,
@@ -199,10 +199,28 @@ function getEfly (bot, cfg) {
     // "flying" for the rest of the bot = efly has its timer running
     Object.defineProperty(bot, '_controlFly', { configurable: true, get: () => (ef.flying ? ef : null), set: () => {} });
     // physics is off while efly flies, so mineflayer stops counting ticks: keep waitForTicks / placeBlock working
-    const ticker = setInterval(() => { if (ef.flying && !bot.physicsEnabled) bot.emit('physicsTick'); }, 50);
+    // auto speed: a setback (6b6t pulling the bot back) slows it 20%; 8s without one speeds it back up
+    let seen = 0, lastSetback = 0, lastNote = 0;
+    const adapt = () => {
+      const target = bot._flyTarget || 0.25;
+      if (bot._flySpeed == null) bot._flySpeed = target;
+      if (ef.setbacks > seen) {
+        seen = ef.setbacks;
+        lastSetback = Date.now();
+        bot._flySpeed = Math.max(0.15, Math.min(bot._flySpeed, target) * 0.8);
+        if (Date.now() - lastNote > 5000) { lastNote = Date.now(); bot.emit('elytraNote', `pulled back by the server, flying slower: ${bot._flySpeed.toFixed(2)}`); }
+      } else if (ef.flying && bot._flySpeed < target && Date.now() - lastSetback > 8000) {
+        bot._flySpeed = Math.min(target, bot._flySpeed + 0.03);
+        lastSetback = Date.now() - 6000; // next step up in ~2s
+      }
+      ef.speed = Math.min(bot._flySpeed, target);
+    };
+    const ticker = setInterval(() => { if (ef.flying && !bot.physicsEnabled) bot.emit('physicsTick'); adapt(); }, 50);
     bot.once('end', () => { clearInterval(ticker); try { ef.stop('disconnected'); } catch (_) {} });
   }
-  bot._efly.speed = Math.min(MAX_SPEED, Number(cfg.speed) || 0.25);
+  bot._flyTarget = Math.min(MAX_SPEED, Number(cfg.speed) || 0.25);
+  if (bot._flySpeed == null || bot._flySpeed > bot._flyTarget) bot._flySpeed = bot._flyTarget;
+  bot._efly.speed = bot._flySpeed;
   return bot._efly;
 }
 

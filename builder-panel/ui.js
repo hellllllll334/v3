@@ -216,6 +216,7 @@ const PAGE = `<!DOCTYPE html>
         <div><label>Portals (cracked)</label><input id="s_portalWalks" type="number" min="0"></div>
         <div><label>Portals (premium)</label><input id="s_portalWalksPremium" type="number" min="0"></div>
         <div><label>Give up on a portal after (s)</label><input id="s_portalTimeoutSec" type="number"></div>
+        <div><label>/home command (after dying)</label><input id="s_homeCommand" placeholder="/home build" title="If a bot dies and respawns at spawn, it sends this to get back. Set a home at the build site with each bot first."></div>
       </div>
     </div>
 
@@ -227,7 +228,7 @@ const PAGE = `<!DOCTYPE html>
         <option value="walk">Walk only</option>
       </select>
       <div class="grid2">
-        <div><label>Speed (max 0.29 on 6b6t)</label><input id="s_speed" type="number" step="0.01" min="0.05" max="0.29"></div>
+        <div><label>Fly speed (0.6 = 12 blocks/s, max 1)</label><input id="s_speed" type="number" step="0.05" min="0.1" max="1" title="Top speed. If 6b6t pulls a bot back it slows down by itself, then speeds up again when the flight is smooth."></div>
         <div><label>Down speed</label><input id="s_verticalSpeed" type="number" step="0.05"></div>
         <div><label>Fly if further than</label><input id="s_minFlyDistance" type="number"></div>
       </div>
@@ -362,7 +363,7 @@ function saveForm () {
   const num = id => Number($(id).value);
   saveSettings({
     host: $('s_host').value, port: num('s_port'), version: $('s_version').value, staggerMs: num('s_staggerMs'),
-    joinWaitMs: num('s_joinWaitMs'), portalWalks: num('s_portalWalks'), portalWalksPremium: num('s_portalWalksPremium'), portalTimeoutSec: num('s_portalTimeoutSec'),
+    joinWaitMs: num('s_joinWaitMs'), portalWalks: num('s_portalWalks'), portalWalksPremium: num('s_portalWalksPremium'), portalTimeoutSec: num('s_portalTimeoutSec'), homeCommand: $('s_homeCommand').value.trim(),
     origin: { x: num('o_x'), y: num('o_y'), z: num('o_z') }, splitAxis: $('s_splitAxis').value,
     travelMode: $('s_travelMode').value, speed: num('s_speed'), verticalSpeed: num('s_verticalSpeed'),
     minFlyDistance: num('s_minFlyDistance'), placeDelayMs: num('s_placeDelayMs'),
@@ -381,7 +382,7 @@ function saveForm () {
 
 function fillForm () {
   const s = S.settings;
-  for (const k of ['host','port','version','staggerMs','joinWaitMs','portalWalks','portalWalksPremium','portalTimeoutSec','splitAxis','travelMode','speed','verticalSpeed','minFlyDistance','placeDelayMs'])
+  for (const k of ['host','port','version','staggerMs','joinWaitMs','portalWalks','portalWalksPremium','portalTimeoutSec','homeCommand','splitAxis','travelMode','speed','verticalSpeed','minFlyDistance','placeDelayMs'])
     if ($('s_' + k)) $('s_' + k).value = s[k];
   $('o_x').value = s.origin.x; $('o_y').value = s.origin.y; $('o_z').value = s.origin.z;
   $('s_rotation').value = s.rotation || 'NONE'; $('s_mirror').value = s.mirror || 'NONE'; $('s_litematicaDir').value = s.litematicaDir || '';

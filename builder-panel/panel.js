@@ -160,7 +160,8 @@ const DEFAULT_SETTINGS = {
   subRegions: {},
   litematicaDir: '',
   travelMode: 'control', // control | elytra | walk
-  speed: 0.25,
+  speed: 0.6,
+  homeCommand: '',     // e.g. /home build - sent when a bot ends up far from the build (after dying)
   verticalSpeed: 0.4,
   minFlyDistance: 40,
   requireGlide: true,
@@ -202,7 +203,9 @@ try {
   const saved = JSON.parse(fs.readFileSync(DATA, 'utf8'));
   state = { settings: { ...DEFAULT_SETTINGS, ...saved.settings }, accounts: saved.accounts || [] };
 } catch (_) {}
-if (Number(state.settings.speed) > 0.29) state.settings.speed = 0.25; // older versions defaulted to 1.0, too fast for 6b6t
+if (Number(state.settings.speed) > 1) state.settings.speed = 1;
+// the old 0.25 default was the hard cap; flight speed now adapts by itself, so start higher
+if (!state.settings.speedAuto) { state.settings.speedAuto = true; if (Number(state.settings.speed) <= 0.29) state.settings.speed = 0.6; }
 const save = () => fs.writeFileSync(DATA, JSON.stringify(state, null, 2));
 
 const runners = new Map(); // account id -> BotRunner
@@ -619,7 +622,7 @@ const server = http.createServer(async (req, res) => {
       if (!j || (!j.settings && !j.accounts)) return send(res, 400, { error: 'that file has no settings or accounts in it' });
       stopAll();
       if (j.settings) state.settings = { ...DEFAULT_SETTINGS, ...j.settings };
-      if (Number(state.settings.speed) > 0.29) state.settings.speed = 0.25;
+      if (Number(state.settings.speed) > 1) state.settings.speed = 1;
       if (Array.isArray(j.accounts)) state.accounts = j.accounts.filter(a => a && (a.username || a.auth === 'microsoft'));
       let files = 0;
       for (const [rel, b64] of Object.entries(j.profiles || {})) {

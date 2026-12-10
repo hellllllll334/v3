@@ -680,11 +680,13 @@ class BotRunner extends EventEmitter {
         continue;
       }
 
-      // bottom-up: the lowest layer that has something placeable near us
+      // bottom-up: the lowest layer that has something placeable near us AND that we have blocks for.
+      // A layer we have nothing for is skipped (its blocks go on the shopping list), so the bot keeps
+      // building higher up with what it carries instead of going down and waiting.
       const me = bot.entity.position;
-      let near = null, placeable = [], unloadedHere = null, checked = 0;
+      let near = null, placeable = [], unloadedHere = null, checked = 0, lacking = null;
       for (const L of this._layers) {
-        if (checked++ >= 6) break;
+        if (checked++ >= (lacking ? 60 : 6)) break;
         const list = [];
         for (let i = L.start; i < L.end; i++) {
           const b = pending[i];
@@ -697,8 +699,20 @@ class BotRunner extends EventEmitter {
         if (!list.length) continue;
         const cand = this.nearest(list, me, 300);
         const ok = cand.filter(b => this.placementFor(b));
-        if (ok.length) { near = cand; placeable = ok; break; }
+        if (!ok.length) continue;
+        const mine = ok.filter(b => this.hasItemOrCreative(b.name));
+        if (mine.length) { near = cand; placeable = mine; break; }
+        for (const b of ok) { const it = R.itemFor(b.name); this.missing[it] = (this.missing[it] || 0) + 1; }
+        if (!lacking) lacking = { cand, ok };
       }
+      if (!placeable.length && lacking) {
+        // nothing we carry fits anywhere: refill / report what's missing
+        near = lacking.cand; placeable = lacking.ok;
+      } else if (lacking && !this._saidSkipping) {
+        this._saidSkipping = true;
+        this.log(`no ${Object.keys(this.missing).slice(0, 4).join(', ')} on me: building higher up with the blocks I have first`);
+      }
+      if (!lacking) this._saidSkipping = false;
 
       // anything placeable from where we are now?
       const here = placeable.filter(b => this.inReach(b.pos) && !this.insideBot(b.pos));
@@ -720,6 +734,31 @@ class BotRunner extends EventEmitter {
             this._travelGoal = pending.find(b => this.stateNameAt(b.pos) === null) || null;
           }
           const goal = unloadedHere || this._travelGoal;
+          if (goal && goal.pos.distanceTo(me) > 20000) {
+            // thousands of km away: respawned at spawn (died) - flying back isn't possible
+            const cmd = String(this.s.homeCommand || '').trim();
+            this._homeTries = this._homeTries || 0;
+            if (cmd && this._homeTries < 3 && Date.now() - (this._homeAt || 0) > 30000) {
+              this._homeAt = Date.now();
+              this._homeTries++;
+              this.log(`${Math.round(goal.pos.distanceTo(me))} blocks from the build (respawned at spawn?) - sending ${cmd}`);
+              bot.chat(cmd.startsWith('/') ? cmd : '/' + cmd);
+              await sleep(10000);
+              this._pendingAt = 0;
+              continue;
+            }
+            if (!cmd || this._homeTries >= 3) {
+              this.log(`${Math.round(goal.pos.distanceTo(me))} blocks from the build, too far to fly. ` + (cmd ? `${cmd} didn't bring me back (3 tries) - check the home exists.` : 'Set a /home command in Settings -> Joining (a home at the build), then press ▶.'));
+              this.alert('stopped', `${this.account.username} is too far from the build`, { reason: 'too far from the build', detail: 'It probably died and respawned at spawn. Set a /home command in Settings -> Joining (a home at the build site), then press ▶.' });
+              this.wanted = false;
+              this.setStatus('too far from the build');
+              try { bot.quit(); } catch (_) {}
+              return;
+            }
+            await sleep(5000);
+            continue;
+          }
+          this._homeTries = 0;
           if (goal) {
             if (this.status !== 'travelling') { this.setStatus('travelling'); this.log(`build site not loaded, heading to ${goal.pos} (${goal.pos.distanceTo(me).toFixed(0)}m)`); }
             await this.moveNear(goal, near || []);

@@ -78,29 +78,101 @@ async function travel (runner, pos) {
   await walkTo(bot, pos, 2);
 }
 
-// a block to stand a shulker on: solid, with 2 air above, near us, not the chest
-function placeSpot (bot, avoid) {
+// What's in a cell: 'air', 'soft' (snow layer / grass: a click replaces it) or null (in the way).
+const AIRS = new Set(['air', 'cave_air', 'void_air']);
+const SOFT = new Set(['short_grass', 'grass', 'fern', 'dead_bush']);
+function cellKind (b) {
+  if (!b) return null;
+  if (AIRS.has(b.name)) return 'air';
+  if (SOFT.has(b.name)) return 'soft';
+  if (b.name === 'snow') {
+    let layers = 1;
+    try { layers = Number(b.getProperties().layers) || 1; } catch (_) {}
+    return layers === 1 ? 'soft' : null;
+  }
+  return null;
+}
+
+// someone (a player, another bot, a mob) standing in the cell?
+function occupied (bot, cell) {
+  for (const e of Object.values(bot.entities)) {
+    if (!e || !e.position || e.name === 'item' || e.name === 'experience_orb' || e.name === 'arrow') continue;
+    const w = (e.width || 0.6) / 2, h = e.height || 1.8;
+    if (e.position.x + w > cell.x && e.position.x - w < cell.x + 1 &&
+        e.position.z + w > cell.z && e.position.z - w < cell.z + 1 &&
+        e.position.y + h > cell.y && e.position.y < cell.y + 1) return true;
+  }
+  return false;
+}
+
+// Spots to put a shulker down, best first: { target (where it goes), ref (block to click), delta (where on it) }.
+// Needs solid ground, the cell free (air, snow layer or grass) and room above so the lid can open.
+function placeSpots (bot, avoid) {
+  const eye = bot.entity.position.offset(0, 1.62, 0);
   const me = bot.entity.position.floored();
   const spots = [];
   for (let dx = -3; dx <= 3; dx++) {
     for (let dz = -3; dz <= 3; dz++) {
       for (let dy = -2; dy <= 1; dy++) {
         const base = me.offset(dx, dy, dz);
-        const b = bot.blockAt(base), a1 = bot.blockAt(base.offset(0, 1, 0)), a2 = bot.blockAt(base.offset(0, 2, 0));
-        if (!b || b.boundingBox !== 'block' || isShulker(b.name) || /chest|barrel/.test(b.name)) continue;
-        if (!a1 || a1.name !== 'air' || !a2 || a2.name !== 'air') continue;
-        const top = base.offset(0, 1, 0);
-        if (avoid.some(v => v.equals(top))) continue;
-        // not where we're standing
-        if (top.x === me.x && top.z === me.z && Math.abs(top.y - me.y) < 2) continue;
-        const d = bot.entity.position.offset(0, 1.62, 0).distanceTo(top.offset(0.5, 0.5, 0.5));
-        if (d < 1.5 || d > 4) continue;
-        spots.push({ base, d });
+        const b = bot.blockAt(base);
+        if (!b || b.boundingBox !== 'block' || isShulker(b.name) || /chest|barrel|table|furnace|hopper|door|gate|anvil|bed|button|lever|trapdoor|sign/.test(b.name)) continue;
+        const target = base.offset(0, 1, 0);
+        const k1 = cellKind(bot.blockAt(target)), k2 = cellKind(bot.blockAt(target.offset(0, 1, 0)));
+        if (!k1 || !k2) continue;
+        if (avoid.some(v => v.equals(target))) continue;
+        if (occupied(bot, target)) continue;
+        // click the snow/grass itself, or the top of the ground block
+        const ref = k1 === 'soft' ? bot.blockAt(target) : b;
+        const delta = k1 === 'soft' ? new Vec3(0.5, 0.1, 0.5) : new Vec3(0.5, 1, 0.5);
+        const d = eye.distanceTo(ref.position.plus(delta));
+        if (d < 1.2 || d > 4.2) continue;
+        spots.push({ target, ref, delta, d, sameLevel: dy === -1 });
       }
     }
   }
-  spots.sort((a, b) => a.d - b.d);
-  return spots[0] ? spots[0].base : null;
+  spots.sort((a, b) => (b.sameLevel - a.sameLevel) || (a.d - b.d));
+  return spots;
+}
+
+// put the shulker down near us. Returns the placed block or null.
+async function placeShulker (runner, avoid) {
+  const bot = runner.bot;
+  const spots = placeSpots(bot, avoid);
+  if (!spots.length) { runner.log('no free spot to put the shulker down within 3 blocks (needs ground with 2 free blocks above)'); return null; }
+  for (const sp of spots.slice(0, 3)) {
+    try {
+      const held = bot.inventory.items().filter(i => isShulker(i.name)).slice(-1)[0];
+      if (!held) { runner.log('the shulker is no longer in my inventory'); return null; }
+      await bot.equip(held, 'hand');
+      await bot.lookAt(sp.ref.position.plus(sp.delta), true);
+      await sleep(80);
+      await Promise.race([bot._genericPlace(sp.ref, new Vec3(0, 1, 0), { delta: sp.delta, forceLook: 'ignore', swingArm: 'right' }).catch(() => {}), sleep(2500)]);
+    } catch (e) { runner.log('placing the shulker: ' + e.message); }
+    // the server can be slow to show it
+    for (let t = 0; t < 25; t++) {
+      const b = bot.blockAt(sp.target);
+      if (b && isShulker(b.name)) return b;
+      await sleep(100);
+    }
+    const now = bot.blockAt(sp.target);
+    runner.log(`the shulker didn't appear at ${sp.target} (there is ${now ? now.name : 'nothing loaded'}), trying another spot`);
+  }
+  return null;
+}
+
+// couldn't use it: put the shulker back in the chest rather than throwing it away
+async function returnShulker (runner, chest) {
+  const bot = runner.bot;
+  const item = bot.inventory.items().filter(i => isShulker(i.name)).slice(-1)[0];
+  if (!item) return;
+  try {
+    const win = await openWithEmptyHand(bot, chest);
+    await sleep(300);
+    await win.deposit(item.type, null, 1, item.nbt);
+    win.close();
+    runner.log('put the shulker back in the chest');
+  } catch (e) { runner.log('could not put the shulker back (' + e.message + '), keeping it'); }
 }
 
 // open containers with an empty hand: holding a block can make the click place it instead of opening
@@ -122,6 +194,33 @@ async function openWithEmptyHand (bot, block) {
 async function equipPickaxe (bot) {
   const pick = bot.inventory.items().find(i => /_pickaxe$/.test(i.name));
   if (pick) await bot.equip(pick, 'hand').catch(() => {});
+}
+
+// gear and food the bot always keeps
+const KEEP = /elytra|_pickaxe|_sword|_axe$|_shovel|totem|firework|shulker_box|golden_apple|golden_carrot|bread|cooked_|steak|baked_potato|^apple$|^carrot$|pumpkin_pie|mushroom_stew|beetroot_soup|melon_slice|cookie|sweet_berries|mace/;
+
+// Inventory full: put blocks back in the (open) chest until there's room.
+// Blocks the build doesn't need go first, then the biggest piles of blocks it needs later - never the ones it's stuck on.
+async function makeRoom (runner, win, need, urgent, wantFree = 8) {
+  const bot = runner.bot;
+  if (freeSlots(bot) >= wantFree) return 0;
+  const total = {};
+  for (const i of bot.inventory.items()) total[i.name] = (total[i.name] || 0) + i.count;
+  const stacks = bot.inventory.items()
+    .filter(i => !KEEP.test(i.name) && !urgent.has(i.name))
+    .sort((a, b) => ((need[a.name] > 0) - (need[b.name] > 0)) || (total[b.name] - total[a.name]));
+  let freed = 0;
+  const put = {};
+  for (const it of stacks) {
+    if (freeSlots(bot) >= wantFree) break;
+    try {
+      await win.deposit(it.type, null, it.count, it.nbt);
+      freed++;
+      put[it.name] = (put[it.name] || 0) + it.count;
+    } catch (e) { if (/full|space/i.test(e.message)) break; }
+  }
+  if (freed) runner.log(`inventory was full: put back ${Object.entries(put).map(([n, c]) => c + ' ' + n).join(', ')}`);
+  return freed;
 }
 
 // need: { blockName: count still needed }. Returns how many blocks were taken.
@@ -148,15 +247,27 @@ async function refillFromChest (runner, need) {
 
     let taken = 0;
     const tried = new Set();
+    // the blocks it's stuck on right now: fetch these first
+    const urgent = new Set(Object.keys(runner.missing || {}).filter(n => need[n] > 0));
+    if (urgent.size) runner.log(`stuck on: ${[...urgent].slice(0, 5).join(', ')}`);
     for (let round = 0; round < 6; round++) {
       if (runner.bot !== bot || !runner.wanted) break;
       if (!Object.values(need).some(n => n > 0)) break;
-      if (freeSlots(bot) < 2) { runner.log('inventory full, going back to build'); break; }
-
       // 1) pick the best shulker from the chest
       let win;
       try { win = await openWithEmptyHand(bot, chest); } catch (e) { runner.log('could not open the refill chest: ' + e.message); break; }
       await sleep(300);
+      if (freeSlots(bot) < 4) await makeRoom(runner, win, need, urgent);
+      if (freeSlots(bot) < 2) { win.close(); runner.log('inventory full and nothing I can put back (the chest may be full too)'); break; }
+      // loose blocks in the chest: just take them
+      for (const it of win.containerItems().sort((a, b) => urgent.has(b.name) - urgent.has(a.name))) {
+        if (isShulker(it.name) || !(need[it.name] > 0)) continue;
+        if (freeSlots(bot) < 1 && countInv(bot, it.name) % 64 === 0) break;
+        const n = Math.min(it.count, need[it.name]);
+        try { await win.withdraw(it.type, null, n); need[it.name] -= n; taken += n; } catch (_) { break; }
+      }
+      if (taken && round === 0) runner.log(`took ${taken} loose blocks from the chest`);
+      if (!Object.values(need).some(n => n > 0)) { win.close(); break; }
       const shulkers = win.containerItems().filter(i => isShulker(i.name));
       let best = null;
       for (const it of shulkers) {
@@ -165,11 +276,12 @@ async function refillFromChest (runner, need) {
         const inside = shulkerContents(it, bot.registry);
         let score = 0;
         if (inside === null) score = 0.5; // unknown: worth a look if nothing better
-        else for (const n of Object.keys(inside)) if (need[n] > 0) score += Math.min(inside[n], need[n]);
+        else for (const n of Object.keys(inside)) if (need[n] > 0) score += Math.min(inside[n], need[n]) * (urgent.has(n) ? 100 : 1);
         if (score > 0 && (!best || score > best.score)) best = { it, score, inside };
       }
       if (!best) {
         win.close();
+        if (taken > 0) { runner.log(shulkers.length ? 'no shulker has more of what I need' : 'no shulkers in the chest, going with the loose blocks'); break; }
         runner.log(shulkers.length ? 'no shulker in the chest has the blocks I need' : 'the refill chest has no shulkers in it');
         runner.alert('chest', shulkers.length ? `the refill chest has no shulkers with what ${runner.account.username} needs` : 'the refill chest is empty', { reason: 'Refill chest', detail: shulkers.length ? 'None of the shulkers have the blocks it needs. Add more shulkers.' : 'The refill chest is empty. Fill it with shulkers of blocks.', blocks: Object.keys(need).filter(n => need[n] > 0) });
         break;
@@ -186,18 +298,11 @@ async function refillFromChest (runner, need) {
       runner.log(shulkerItem ? 'got the shulker' : 'the shulker did not arrive (the server may have refused the click)');
       if (!shulkerItem || bot.inventory.items().filter(i => isShulker(i.name)).length <= before) { runner.log('shulker did not arrive in inventory'); break; }
 
-      // 2) place it next to us
-      const base = placeSpot(bot, [chestPos]);
-      if (!base) { runner.log('no room to place the shulker near the chest'); await bot.tossStack(shulkerItem).catch(() => {}); break; }
-      const target = base.offset(0, 1, 0);
-      try {
-        await bot.equip(shulkerItem, 'hand');
-        await bot.lookAt(target.offset(0.5, 0.5, 0.5), true);
-        await bot.placeBlock(bot.blockAt(base), new Vec3(0, 1, 0));
-      } catch (_) {}
-      await sleep(300);
-      const placed = bot.blockAt(target);
-      if (!placed || !isShulker(placed.name)) { runner.log(`could not place the shulker at ${target} (there is ${placed ? placed.name : 'nothing loaded'})`); break; }
+      // 2) put it down next to us (snow layers / grass are fine, they get replaced)
+      const avoid = [chestPos, ...[[1, 0], [-1, 0], [0, 1], [0, -1]].map(([x, z]) => chestPos.offset(x, 0, z)).filter(p => { const b = bot.blockAt(p); return b && /chest/.test(b.name); })];
+      const placed = await placeShulker(runner, avoid);
+      if (!placed) { await returnShulker(runner, chest); break; }
+      const target = placed.position;
       runner.log(`placed the shulker at ${target}`);
 
       // 3) take what we need out of it
@@ -205,7 +310,7 @@ async function refillFromChest (runner, need) {
       try { box = await openWithEmptyHand(bot, placed); } catch (e) { runner.log('could not open the shulker: ' + e.message); }
       if (box) {
         await sleep(300);
-        for (const it of box.containerItems()) {
+        for (const it of box.containerItems().sort((a, b) => urgent.has(b.name) - urgent.has(a.name))) {
           if (!(need[it.name] > 0)) continue;
           if (freeSlots(bot) < 1 && countInv(bot, it.name) % 64 === 0) break;
           const n = Math.min(it.count, need[it.name]);
@@ -349,4 +454,4 @@ async function restockElytra (runner) {
   }, '_elytraLock');
 }
 
-module.exports = { travel, refillFromChest, shulkerContents, isShulker, needsElytra, restockElytra, elytraLeft, currentElytra };
+module.exports = { travel, makeRoom, placeSpots, placeShulker, cellKind, refillFromChest, shulkerContents, isShulker, needsElytra, restockElytra, elytraLeft, currentElytra };

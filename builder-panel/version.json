@@ -1,20 +1,20 @@
 {
-  "version": "3.6.1",
+  "version": "3.7.0",
   "shell": 1,
-  "notes": "Fix: if you start the panel with start.bat, updated versions saved your settings, accounts and schematics in the wrong folder (inside 'code'), and the next update went missing. They're moved back automatically.",
+  "notes": "Bots place the blocks they have first instead of going down and waiting. Full inventory: puts unneeded blocks back in the refill chest, then takes what it's stuck on. Shulkers: works on snow/grass, waits for lag, puts the shulker back if there's no room. Takes loose blocks from the refill chest too. Faster flight (0.6) that slows down by itself if 6b6t pulls the bot back. New /home command setting for bots that respawn at spawn.",
   "files": {
     "efly.js": "7950581964037909a9f38a2b868a1bc06b7cf5c82a20c7c43ba3d066a9d57fca",
-    "elytra.js": "fb277dd683aecb7210f3517faeadbb55ac9588a94bf88cc921211f206498ae36",
+    "elytra.js": "eddc78ed613c68537f706b462fbcdb51cd3fe36be7a5ed6be6b2af6d0872010b",
     "joinguard.js": "1145f4ce826a111ef0ab4ee41cedb63cedc86b8a94324ea645eef14ea05acd65",
     "litematica.js": "a4bcd16f972f83b85e07f4ddc11edf0cedd7a45e7150ad68ad8f3cb53ea16a9e",
     "nbtlite.js": "461a806630a064be2c5cd6f74f9d26235881d2d0b777e5fb0edf72e68e1c5814",
-    "panel.js": "d9dc4f2fd4c1826d7146c25d6ea3ad89b66ae0d429466ac7b4667903cbf5a054",
+    "panel.js": "3d2b7b1c3d4666fc3c2db8372840fcfa8cec42e35508d3f6d28565b2e751d0de",
     "placement.js": "fdb4b80b9e74f3e4775c3be098fa160ab2e43d1682cd5f8c43195600759fb4d6",
     "protofix.js": "a91598efcff97808a8850c386b480ff86b78eceec3646a71cace8e2faa1a79c7",
-    "refill.js": "78f2342fb8228c46722675d58d75d56c209f49224f178e8aa6e2337ffd15c1ee",
+    "refill.js": "a77d7b0772bbb8402a567a7f64855b80fe83b094550f9ce4c35a81b841053833",
     "rules.js": "3605d6e93a252d3b0783fa0681275e8007a6797087c867a36360b1b5eb4e5506",
-    "runner.js": "4c8a9a5271f6a215d34adedee421a3db272947d3bda68992d7d600a294ea51d3",
+    "runner.js": "912cce719c4d17a5f13593c31242e26e5310e8be667e57e7719104ce5bb65917",
     "survival.js": "0f797a9d065f6de554e9845088903697c852b9dc774cf9bad82b9c0714f675c3",
-    "ui.js": "cf1e6830e43f84c1ed2075aa8d1e60c5bcfae88268e4881e9d2251b7545562a2"
+    "ui.js": "eda039fafec37f22f2f1417c1aa09bf44f1b20899aeddab4055e29d44269abce"
   }
 }
