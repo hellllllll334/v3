@@ -165,6 +165,25 @@ const PAGE = `<!DOCTYPE html>
   <div class="drawerhead"><h1>Settings</h1><span class="grow"></span><button class="ghost" onclick="toggleSettings(false)">✕</button></div>
   <div class="drawerbody">
     <div class="card">
+      <h2>Discord alerts</h2>
+      <label>Bot token (discord.com/developers → your app → Bot → Reset Token)</label>
+      <input id="s_discordToken" type="password" placeholder="paste your bot token" autocomplete="off">
+      <label>Channel ID (Discord settings → Advanced → Developer Mode on, then right-click the channel → Copy Channel ID)</label>
+      <div class="addrow"><input id="s_discordChannel" placeholder="e.g. 1187654321098765432"><button onclick="testDiscord()">Test</button></div>
+      <div class="muted" style="margin-top:6px">The bot must be in your server with permission to send messages in that channel. Or leave these empty and use a webhook link instead:</div>
+      <input id="s_discordWebhook" placeholder="https://discord.com/api/webhooks/... (optional)" style="margin-top:6px">
+      <div id="discordEvents" class="grid2" style="margin-top:8px"></div>
+    </div>
+
+    <div class="card">
+      <h2>Staying alive</h2>
+      <label class="check"><input type="checkbox" id="s_autoEat"> Eat when hungry</label>
+      <div class="grid2"><div><label>Eat when hunger is below (of 20)</label><input id="s_eatBelow" type="number" min="1" max="19"></div></div>
+      <label class="check"><input type="checkbox" id="s_autoTotem"> Keep a totem in the off-hand</label>
+      <div class="muted">Never eats chorus fruit, rotten flesh, spider eyes, poisonous potatoes or pufferfish. Golden apples only when health is low.</div>
+    </div>
+
+    <div class="card">
       <h2>Move settings</h2>
       <div class="muted" style="margin-bottom:8px">Save everything (settings, accounts, /login passwords and premium logins) to one file, then import it in another copy of the panel. Old panel.json files work too. Keep the file private: it has your passwords in it.</div>
       <div class="grid2">
@@ -268,6 +287,13 @@ function toggleSettings (open) {
   if (open) { formLoaded = false; refresh(); }
 }
 
+const EVENTS = { complete: 'Whole build complete', done: 'A bot finished its part', verify: 'Needs verifying (with link)', stopped: 'Bot stopped (kick, password…)', missing: 'Out of blocks', chest: 'A chest is empty', death: 'Bot died', totem: 'Totem used', nofood: 'Hungry, no food' };
+async function testDiscord () {
+  await post('/api/settings', { discordWebhook: $('s_discordWebhook').value.trim(), discordToken: $('s_discordToken').value.trim(), discordChannel: $('s_discordChannel').value.trim() });
+  const j = await post('/api/discord/test');
+  if (!j.error) toast('sent a test message to Discord');
+}
+
 async function importSettings (file) {
   if (!file) return;
   if (!confirm('Replace the settings and accounts here with the ones in ' + file.name + '? Running bots will stop.')) return;
@@ -333,6 +359,10 @@ function saveForm () {
     origin: { x: num('o_x'), y: num('o_y'), z: num('o_z') }, splitAxis: $('s_splitAxis').value,
     travelMode: $('s_travelMode').value, speed: num('s_speed'), verticalSpeed: num('s_verticalSpeed'),
     minFlyDistance: num('s_minFlyDistance'), placeDelayMs: num('s_placeDelayMs'),
+    discordWebhook: $('s_discordWebhook').value.trim(),
+    discordToken: $('s_discordToken').value.trim(), discordChannel: $('s_discordChannel').value.trim(),
+    discordEvents: Object.fromEntries([...document.querySelectorAll('[data-ev]')].map(x => [x.dataset.ev, x.checked])),
+    autoEat: $('s_autoEat').checked, eatBelow: num('s_eatBelow'), autoTotem: $('s_autoTotem').checked,
     elytraRestockEnabled: $('s_elytraRestockEnabled').checked, elytraMinDurability: num('s_elytraMinDurability'), wornElytraMode: $('s_wornElytraMode').value,
     elytraChest: { x: $('e_x').value, y: $('e_y').value, z: $('e_z').value },
     refillEnabled: $('s_refillEnabled').checked, dropMode: $('s_dropMode').value,
@@ -350,6 +380,10 @@ function fillForm () {
   $('s_rotation').value = s.rotation || 'NONE'; $('s_mirror').value = s.mirror || 'NONE'; $('s_litematicaDir').value = s.litematicaDir || '';
   const subs = Object.entries(s.subRegions || {}).filter(([, v]) => v.rotation !== 'NONE' || v.mirror !== 'NONE');
   $('subNote').textContent = Object.keys(s.subRegions || {}).length ? 'Using the sub-region positions from your Litematica placement' + (subs.length ? ' (some sub-regions rotated)' : '') + '.' : '';
+  $('s_discordWebhook').value = s.discordWebhook || '';
+  $('s_discordToken').value = s.discordToken || ''; $('s_discordChannel').value = s.discordChannel || '';
+  $('discordEvents').innerHTML = Object.entries(EVENTS).map(([k, label]) => '<label class="check"><input type="checkbox" data-ev="' + k + '"' + ((s.discordEvents || {})[k] !== false ? ' checked' : '') + '> ' + label + '</label>').join('');
+  $('s_autoEat').checked = s.autoEat !== false; $('s_eatBelow').value = s.eatBelow || 14; $('s_autoTotem').checked = s.autoTotem !== false;
   $('s_elytraRestockEnabled').checked = !!s.elytraRestockEnabled; $('s_elytraMinDurability').value = s.elytraMinDurability; $('s_wornElytraMode').value = s.wornElytraMode || 'chest';
   $('e_x').value = s.elytraChest.x; $('e_y').value = s.elytraChest.y; $('e_z').value = s.elytraChest.z;
   $('s_refillEnabled').checked = !!s.refillEnabled; $('s_dropMode').value = s.dropMode || 'away';

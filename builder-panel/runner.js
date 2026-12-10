@@ -8,6 +8,7 @@ const { refillFromChest, needsElytra, restockElytra } = require('./refill');
 const R = require('./rules');
 const G = require('./joinguard');
 const { fixEntityAction } = require('./protofix');
+const { attachSurvival } = require('./survival');
 // clicking these opens a menu instead of placing against them
 const INTERACT = /chest|barrel|shulker_box|crafting_table|furnace|smoker|anvil|_door$|_trapdoor$|_fence_gate$|_button$|lever|_bed$|enchanting_table|hopper|dispenser|dropper|loom|stonecutter|grindstone|smithing_table|cartography_table|brewing_stand|beacon|lectern|note_block|repeater|comparator|daylight_detector|_sign$|bell|cake|composter|cauldron|respawn_anchor|crafter/;
 const MC_YAW = deg => (180 - deg) * Math.PI / 180;
@@ -58,6 +59,9 @@ class BotRunner extends EventEmitter {
   }
 
   setStatus (s) { this.status = s; }
+
+  // Discord alert (the panel decides whether it's switched on and holds back repeats)
+  alert (kind, text) { this.emit('alert', kind, text, this.account.username); }
 
   // "Restock" button: go to the chests now, not only when something runs out
   requestRestock () {
@@ -142,6 +146,7 @@ class BotRunner extends EventEmitter {
     this.bot = bot;
     fixEntityAction(bot, this.s.version); // 1.21.6+: send elytra/sprint commands mineflayer gets wrong
     bot.loadPlugin(pathfinder);
+    bot.once('spawn', () => { this.survival = attachSurvival(this, bot); });
 
     let loggedIn = !this.account.password;
     bot.on('messagestr', (msg) => {
@@ -209,7 +214,7 @@ class BotRunner extends EventEmitter {
       if (opts.auth === 'microsoft' && /fetch failed|ENOTFOUND|auth/i.test(e.message)) this.log('premium sign-in failed: ' + e.message + ' (check your internet, then press Start)');
       else this.log('error: ' + e.message);
     });
-    bot.on('death', () => this.log('died'));
+    bot.on('death', () => { this.log('died'); this.alert('death', `${this.account.username} died at ${bot.entity ? bot.entity.position.floored() : '?'}`); });
     bot.on('elytraNote', m => this.log(m));
     bot.on('end', (why) => {
       if (bot !== this.bot) return;
@@ -227,7 +232,8 @@ class BotRunner extends EventEmitter {
         this.wanted = false;
         this.setStatus(d.status);
         for (const l of d.lines || [d.why]) this.log(l);
-        if (d.link) { this.verifyUrl = d.link; this.emit('verify', d.link); }
+        if (d.link) { this.verifyUrl = d.link; this.emit('verify', d.link); this.alert('verify', `${this.account.username} needs verifying: ${d.link}`); }
+        else this.alert('stopped', `${this.account.username} stopped: ${d.status}. ${(d.lines || []).join(' ')}`.trim());
         return;
       }
       if (d.status) this.cooldownStatus = d.status;
@@ -242,6 +248,7 @@ class BotRunner extends EventEmitter {
     if (this.failures >= G.MAX_FAILURES) {
       this.wanted = false;
       this.setStatus('gave up');
+      this.alert('stopped', `${this.account.username} gave up after ${this.failures} failed joins (last: ${d.why || 'unknown'})`);
       this.log(`tried ${this.failures} times in a row without getting in (last: ${d.why || 'unknown'}). Check your internet, then press Start later.`);
       return;
     }
@@ -587,7 +594,18 @@ class BotRunner extends EventEmitter {
       let pending = this.refreshPending(false);
       if (!pending.length) {
         pending = this.refreshPending(true);
-        if (!pending.length) break;
+        if (!pending.length) {
+          // one more try at blocks skipped as "can't place" (often just bad timing)
+          const retry = this.job.blocks.filter(b => b._skip === 'place' && !this.isDone(b));
+          if (retry.length && !this._retriedSkips) {
+            this._retriedSkips = true;
+            this.log(`trying ${retry.length} skipped block(s) once more`);
+            for (const b of retry) b._skip = false;
+            this.skipped -= retry.length;
+            continue;
+          }
+          break;
+        }
       }
       this.left = Math.max(0, pending.length - (this.placed - this._placedAtRefresh));
       if (!this._reportedAlready && this._unloaded < Math.max(1, this.job.blocks.length * 0.01)) {
@@ -597,6 +615,7 @@ class BotRunner extends EventEmitter {
         const there = total - pending.length - this.placed;
         if (there > 0) this.log(`${there} of ${total} blocks are already placed correctly, skipping those`);
       }
+      if (this.survival) await this.survival.maybeEat().catch(() => {});
       if (this._restockNow) {
         this._restockNow = false;
         if (this.s.elytraRestockEnabled) {
@@ -678,6 +697,7 @@ class BotRunner extends EventEmitter {
         }
         if (miss.length) {
           this.setStatus('missing blocks');
+          this.alert('missing', `${this.account.username} is out of: ${miss.join(', ')}`);
           this.log('out of: ' + miss.join(', ') + (this.s.refillEnabled ? ' and the refill chest has none' : ' (turn on the refill chest, or put them in the bot\'s inventory)'));
           this.missing = {};
           await sleep(this.s.refillEnabled ? 30000 : 10000);
@@ -693,7 +713,7 @@ class BotRunner extends EventEmitter {
         continue;
       }
       await this.moveNear(next, near || []);
-      if (++stuck > 20) { next._skip = true; this.skipped++; this.log(`can't place ${next.name} at ${next.pos}, skipping`); stuck = 0; }
+      if (++stuck > 20) { next._skip = 'place'; this.skipped++; this.log(`can't place ${next.name} at ${next.pos}, skipping for now`); stuck = 0; }
     }
 
     if (!this.wanted || bot !== this.bot) return;
@@ -702,6 +722,7 @@ class BotRunner extends EventEmitter {
     this.done = true;
     this.setStatus('done');
     this.log(`finished: ${this.placed} placed, ${this.skipped} skipped`);
+    this.alert('done', `${this.account.username} finished its part: ${this.placed} placed${this.skipped ? ', ' + this.skipped + ' skipped' : ''}`);
     this.emit('progress');
   }
 

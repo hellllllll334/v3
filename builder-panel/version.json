@@ -1,19 +1,20 @@
 {
-  "version": "3.2.1",
+  "version": "3.3.0",
   "shell": 1,
-  "notes": "chests and shulkers open with an empty hand, chat hidden from logs, better flight/refill logging, Restock buttons",
+  "notes": "Discord alerts through your bot token, auto-eat, auto-totem, skipped blocks get a second try",
   "files": {
     "efly.js": "7950581964037909a9f38a2b868a1bc06b7cf5c82a20c7c43ba3d066a9d57fca",
     "elytra.js": "fb277dd683aecb7210f3517faeadbb55ac9588a94bf88cc921211f206498ae36",
     "joinguard.js": "1145f4ce826a111ef0ab4ee41cedb63cedc86b8a94324ea645eef14ea05acd65",
     "litematica.js": "a4bcd16f972f83b85e07f4ddc11edf0cedd7a45e7150ad68ad8f3cb53ea16a9e",
     "nbtlite.js": "461a806630a064be2c5cd6f74f9d26235881d2d0b777e5fb0edf72e68e1c5814",
-    "panel.js": "76fb41793713213b588d1c3dac0ec9849952c1e60d43db63d320f4523bee187d",
+    "panel.js": "9daa100de87687580bedc851b06dbd4281876c7c741ed6853b1303339af89d21",
     "placement.js": "fdb4b80b9e74f3e4775c3be098fa160ab2e43d1682cd5f8c43195600759fb4d6",
     "protofix.js": "a91598efcff97808a8850c386b480ff86b78eceec3646a71cace8e2faa1a79c7",
-    "refill.js": "f3cdccb27bf5b876d7bd5b0dc7ae0f9bf646c01b411a3bec117312063db27efb",
+    "refill.js": "4cd8b3f772bfefa177f1834985696956d9408c25a73c406dfb8d1bfe407b4f68",
     "rules.js": "3605d6e93a252d3b0783fa0681275e8007a6797087c867a36360b1b5eb4e5506",
-    "runner.js": "f2f73cc522643f0d48ddd455382e0de44128054e88572fea31decfa49c2550b7",
-    "ui.js": "8e78c34b48f6048a961d8fc9d9056107a8aaef4e131923a5989548d80b903aff"
+    "runner.js": "9799b4baf44a5dcb666a791804abb8c972f96ef9bb99368686563c60fe5d99b9",
+    "survival.js": "bf389810c087af1e9992d2e9fbe424fb180425f11179e140b3f03f3d154ab8c6",
+    "ui.js": "d3e633264557fb99891b145d9bc67f8e27e36fcf982fa6c8fd50b4a088921df2"
   }
 }

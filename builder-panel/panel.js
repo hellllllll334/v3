@@ -141,6 +141,13 @@ const DEFAULT_SETTINGS = {
   requireGlide: true,
   openVerifyLinks: true,
   showChat: false,
+  autoEat: true,
+  eatBelow: 14,
+  autoTotem: true,
+  discordWebhook: '',
+  discordToken: '',
+  discordChannel: '',
+  discordEvents: { complete: true, done: true, verify: true, stopped: true, missing: true, chest: true, death: true, totem: true, nofood: true },
   refillEnabled: false,
   refillChest: { x: '', y: '', z: '' },
   dropMode: 'away',
@@ -286,6 +293,57 @@ function readPlacements () {
   return out.sort((a, b) => b.mtime - a.mtime);
 }
 
+// ---------- Discord alerts ----------
+const lastAlert = new Map();
+let discordQueue = Promise.resolve();
+// Alerts go through your Discord bot (token + channel ID), or a webhook link if that's what's set.
+const DISCORD_API = process.env.PANEL_DISCORD_API || 'https://discord.com/api/v10';
+function discordReady () {
+  const st = state.settings;
+  return !!((st.discordToken && st.discordChannel) || st.discordWebhook || process.env.PANEL_WEBHOOK_TEST);
+}
+async function sendDiscord (text, force) {
+  const st = state.settings;
+  const content = String(text).slice(0, 1900);
+  const token = String(st.discordToken || '').trim().replace(/^Bot\s+/i, '');
+  const channel = String(st.discordChannel || '').trim();
+  if (token && channel) {
+    if (!/^\d{15,22}$/.test(channel)) throw new Error('the channel ID should be a long number (right-click the channel -> Copy Channel ID, with Developer Mode on)');
+    const r = await fetch(`${DISCORD_API}/channels/${channel}/messages`, {
+      method: 'POST',
+      headers: { Authorization: 'Bot ' + token, 'Content-Type': 'application/json', 'User-Agent': 'DiscordBot (6b6t-builder-panel, 3)' },
+      body: JSON.stringify({ content, allowed_mentions: { parse: [] } })
+    });
+    if (r.status === 429) { // rate limited: wait and try once more
+      const j = await r.json().catch(() => ({}));
+      await new Promise(res => setTimeout(res, Math.min(10000, (j.retry_after || 2) * 1000)));
+      return sendDiscord(text, force);
+    }
+    if (!r.ok) {
+      const why = r.status === 401 ? 'the bot token is wrong' : r.status === 403 ? 'the bot can\'t post in that channel (check it\'s in the server and has Send Messages there)' : r.status === 404 ? 'that channel wasn\'t found (check the channel ID)' : 'Discord said ' + r.status;
+      throw new Error(why);
+    }
+    return;
+  }
+  const url = String(st.discordWebhook || '').trim();
+  if (!/^https:\/\/(?:[a-z]+\.)?discord(?:app)?\.com\/api\/webhooks\//.test(url) && !process.env.PANEL_WEBHOOK_TEST) {
+    if (force) throw new Error('enter your Discord bot token and a channel ID first');
+    return;
+  }
+  const r = await fetch(process.env.PANEL_WEBHOOK_TEST || url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: '6b6t Builder', content, allowed_mentions: { parse: [] } }) });
+  if (!r.ok && force) throw new Error('Discord said ' + r.status + ' - check the webhook link');
+}
+function alertDiscord (kind, text, who = 'panel') {
+  const ev = state.settings.discordEvents || {};
+  if (!discordReady()) return;
+  if (ev[kind] === false) return;
+  const key = kind + '|' + who + '|' + text.replace(who, '').replace(/\d+/g, '#');
+  if (Date.now() - (lastAlert.get(key) || 0) < 10 * 60000) return; // no spam: same alert at most every 10 min
+  lastAlert.set(key, Date.now());
+  // one at a time, in order (a rate-limited message must not be overtaken)
+  discordQueue = discordQueue.then(() => sendDiscord(text)).catch(e => note('discord alert failed: ' + e.message));
+}
+
 function listSchematics () {
   return fs.readdirSync(SCHEM_DIR).filter(f => /\.(litematic|litematica|schem|schematic)$/i.test(f));
 }
@@ -338,6 +396,13 @@ async function startAll () {
     const r = new BotRunner(acc, settings, { blocks: parts[i] });
     r.on('log', note);
     r.on('verify', url => { if (state.settings.openVerifyLinks) openUrl(url); });
+    r.on('alert', (kind, text, who) => {
+      alertDiscord(kind, text, who);
+      if (kind === 'done' && [...runners.values()].every(x => x.done)) {
+        const placed = [...runners.values()].reduce((n, x) => n + x.placed, 0);
+        alertDiscord('complete', `🎄 Build complete! ${placed} blocks placed by ${runners.size} bot(s).`);
+      }
+    });
     runners.set(acc.id, r);
     setTimeout(() => { if (runners.get(acc.id) === r) r.start(); }, i * (Number(s.staggerMs) || 0));
   });
@@ -351,7 +416,7 @@ function stopAll () {
 
 function publicState () {
   return {
-    settings: state.settings,
+    settings: { ...state.settings, discordToken: state.settings.discordToken ? '••••••••' + String(state.settings.discordToken).slice(-4) : '' },
     accounts: state.accounts.map(a => ({ id: a.id, username: a.username, auth: a.auth, enabled: a.enabled !== false, hasPassword: !!a.password })),
     bots: Object.fromEntries([...runners].map(([id, r]) => [id, r.info()])),
     schematics: listSchematics(),
@@ -439,6 +504,7 @@ const server = http.createServer(async (req, res) => {
     switch (url.pathname) {
       case '/api/settings': {
         const s = state.settings;
+        if (typeof body.discordToken === 'string' && body.discordToken.startsWith('••••')) delete body.discordToken; // unchanged
         for (const k of Object.keys(DEFAULT_SETTINGS)) if (k in body) s[k] = body[k];
         if ('schematic' in body && !('subRegions' in body)) s.subRegions = {};
         save();
@@ -479,6 +545,7 @@ const server = http.createServer(async (req, res) => {
         await loadSchematic().catch(e => note('schematic problem: ' + e.message));
         return send(res, 200, { ok: true });
       }
+      case '/api/discord/test': await sendDiscord('✅ 6b6t Builder Panel is connected to this channel.', true); return send(res, 200, { ok: true });
       case '/api/update/check': await checkUpdate(); return send(res, 200, { ok: true, update });
       case '/api/update/install': await installUpdate(); return send(res, 200, { ok: true });
       case '/api/start': await startAll(); return send(res, 200, { ok: true });
