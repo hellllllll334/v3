@@ -144,6 +144,8 @@ const DEFAULT_SETTINGS = {
   autoEat: true,
   eatBelow: 14,
   autoTotem: true,
+  autoDefend: true,
+  defendRange: 4,
   discordWebhook: '',
   discordToken: '',
   discordChannel: '',

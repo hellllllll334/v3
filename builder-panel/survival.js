@@ -19,9 +19,67 @@ function pickFood (bot, lowHealth) {
   return list.sort((a, b) => (lowHealth && /golden_apple/.test(a.name) ? -100 : rank(a.name)) - (lowHealth && /golden_apple/.test(b.name) ? -100 : rank(b.name)) || score(b) - score(a))[0];
 }
 
+// mobs that attack you (neutral ones like endermen, piglins, wolves are left alone)
+const HOSTILE = new Set(['zombie', 'husk', 'drowned', 'zombie_villager', 'skeleton', 'stray', 'bogged', 'wither_skeleton', 'spider', 'cave_spider',
+  'creeper', 'witch', 'pillager', 'vindicator', 'evoker', 'vex', 'ravager', 'slime', 'magma_cube', 'phantom', 'silverfish', 'endermite',
+  'blaze', 'ghast', 'hoglin', 'zoglin', 'piglin_brute', 'guardian', 'elder_guardian', 'breeze', 'shulker', 'creaking']);
+// best weapon first: [name, swing cooldown ms]
+const WEAPONS = [['netherite_sword', 625], ['diamond_sword', 625], ['iron_sword', 625], ['netherite_axe', 1000], ['diamond_axe', 1000],
+  ['stone_sword', 625], ['iron_axe', 1100], ['golden_sword', 625], ['wooden_sword', 625], ['stone_axe', 1250], ['mace', 1700]];
+
+function bestWeapon (bot) {
+  for (const [name, cd] of WEAPONS) {
+    const it = bot.inventory.items().find(i => i.name === name);
+    if (it) return { item: it, cooldown: cd };
+  }
+  return { item: null, cooldown: 300 };
+}
+
+function nearestHostile (bot, range, ignore) {
+  const me = bot.entity.position;
+  const now = Date.now();
+  return bot.nearestEntity(e => e !== bot.entity && HOSTILE.has(e.name) && e.position.distanceTo(me) <= range && !((ignore && ignore.get(e.id)) > now));
+}
+
+const eyeDist = (bot, e) => bot.entity.position.offset(0, 1.62, 0).distanceTo(e.position.offset(0, Math.min(1.4, (e.height || 1.8) * 0.75), 0));
+
 function attachSurvival (runner, bot) {
   const s = runner.s;
-  let eating = false, warnedNoFood = 0, totemBusy = false, warnedTotem = false, nextEat = 0;
+  let eating = false, warnedNoFood = 0, totemBusy = false, warnedTotem = false, nextEat = 0, fighting = false;
+
+  const ignore = new Map(); // mobs we couldn't kill: leave them alone for a minute
+  const hits = new Map();
+  async function defend () {
+    if (s.autoDefend === false || fighting || eating || !bot.entity || bot._controlFly) return;
+    const range = Number(s.defendRange) || 4;
+    // only fight what we can actually hit; a mob further out doesn't stop the building
+    const target = nearestHostile(bot, range, ignore);
+    if (!target || eyeDist(bot, target) > 3.2) return;
+    fighting = true;
+    runner.fighting = true;
+    try {
+      const w = bestWeapon(bot);
+      if (w.item && (!bot.heldItem || bot.heldItem.name !== w.item.name)) await bot.equip(w.item, 'hand').catch(() => {});
+      await bot.lookAt(target.position.offset(0, Math.min(1.4, (target.height || 1.8) * 0.75), 0), true).catch(() => {});
+      if (bot.entities[target.id] && eyeDist(bot, target) <= 3.2) {
+        bot.attack(target);
+        const n = (hits.get(target.id) || 0) + 1;
+        hits.set(target.id, n);
+        if (n === 1) runner.log(`fighting a ${target.name}`);
+        if (n >= 12) { // not dying: maybe we can't really hurt it
+          ignore.set(target.id, Date.now() + 60000);
+          runner.log(`can't seem to kill that ${target.name} after ${n} hits, ignoring it for a minute`);
+        }
+        await sleep(w.cooldown);
+      }
+    } catch (_) {}
+    fighting = false;
+    runner.fighting = false;
+  }
+  bot.on('entityGone', e => {
+    const n = hits.get(e.id);
+    if (n) { hits.delete(e.id); if (HOSTILE.has(e.name)) runner.log(`killed a ${e.name} (${n} hits)`); }
+  });
 
   async function maybeEat () {
     if (s.autoEat === false || eating || !bot.entity || Date.now() < nextEat) return;
@@ -76,8 +134,9 @@ function attachSurvival (runner, bot) {
   });
   bot.on('health', () => { maybeEat().catch(() => {}); });
   const timer = setInterval(() => { maybeEat().catch(() => {}); keepTotem().catch(() => {}); }, 3000);
-  bot.once('end', () => clearInterval(timer));
-  return { maybeEat, keepTotem, isEating: () => eating };
+  const guard = setInterval(() => { defend().catch(() => {}); }, 250);
+  bot.once('end', () => { clearInterval(timer); clearInterval(guard); });
+  return { maybeEat, keepTotem, defend, isEating: () => eating, isFighting: () => fighting };
 }
 
-module.exports = { attachSurvival, pickFood, BAD_FOOD };
+module.exports = { attachSurvival, pickFood, BAD_FOOD, HOSTILE, bestWeapon };

@@ -180,7 +180,9 @@ const PAGE = `<!DOCTYPE html>
       <label class="check"><input type="checkbox" id="s_autoEat"> Eat when hungry</label>
       <div class="grid2"><div><label>Eat when hunger is below (of 20)</label><input id="s_eatBelow" type="number" min="1" max="19"></div></div>
       <label class="check"><input type="checkbox" id="s_autoTotem"> Keep a totem in the off-hand</label>
-      <div class="muted">Never eats chorus fruit, rotten flesh, spider eyes, poisonous potatoes or pufferfish. Golden apples only when health is low.</div>
+      <label class="check"><input type="checkbox" id="s_autoDefend"> Fight hostile mobs that come close</label>
+      <div class="grid2"><div><label>Fight mobs within (blocks)</label><input id="s_defendRange" type="number" min="2" max="8" step="0.5"></div></div>
+      <div class="muted">Uses the best sword/axe it has (give bots a sword). Leaves endermen, piglins and other neutral mobs alone. Never eats chorus fruit, rotten flesh, spider eyes, poisonous potatoes or pufferfish. Golden apples only when health is low.</div>
     </div>
 
     <div class="card">
@@ -362,7 +364,7 @@ function saveForm () {
     discordWebhook: $('s_discordWebhook').value.trim(),
     discordToken: $('s_discordToken').value.trim(), discordChannel: $('s_discordChannel').value.trim(),
     discordEvents: Object.fromEntries([...document.querySelectorAll('[data-ev]')].map(x => [x.dataset.ev, x.checked])),
-    autoEat: $('s_autoEat').checked, eatBelow: num('s_eatBelow'), autoTotem: $('s_autoTotem').checked,
+    autoEat: $('s_autoEat').checked, eatBelow: num('s_eatBelow'), autoTotem: $('s_autoTotem').checked, autoDefend: $('s_autoDefend').checked, defendRange: num('s_defendRange'),
     elytraRestockEnabled: $('s_elytraRestockEnabled').checked, elytraMinDurability: num('s_elytraMinDurability'), wornElytraMode: $('s_wornElytraMode').value,
     elytraChest: { x: $('e_x').value, y: $('e_y').value, z: $('e_z').value },
     refillEnabled: $('s_refillEnabled').checked, dropMode: $('s_dropMode').value,
@@ -384,6 +386,7 @@ function fillForm () {
   $('s_discordToken').value = s.discordToken || ''; $('s_discordChannel').value = s.discordChannel || '';
   $('discordEvents').innerHTML = Object.entries(EVENTS).map(([k, label]) => '<label class="check"><input type="checkbox" data-ev="' + k + '"' + ((s.discordEvents || {})[k] !== false ? ' checked' : '') + '> ' + label + '</label>').join('');
   $('s_autoEat').checked = s.autoEat !== false; $('s_eatBelow').value = s.eatBelow || 14; $('s_autoTotem').checked = s.autoTotem !== false;
+  $('s_autoDefend').checked = s.autoDefend !== false; $('s_defendRange').value = s.defendRange || 4;
   $('s_elytraRestockEnabled').checked = !!s.elytraRestockEnabled; $('s_elytraMinDurability').value = s.elytraMinDurability; $('s_wornElytraMode').value = s.wornElytraMode || 'chest';
   $('e_x').value = s.elytraChest.x; $('e_y').value = s.elytraChest.y; $('e_z').value = s.elytraChest.z;
   $('s_refillEnabled').checked = !!s.refillEnabled; $('s_dropMode').value = s.dropMode || 'away';

@@ -481,8 +481,11 @@ class BotRunner extends EventEmitter {
       this.missing[it] = (this.missing[it] || 0) + 1;
       return false;
     }
+    // wait while fighting a mob, then hold the block again
+    for (let t = 0; t < 200 && this.fighting; t++) await sleep(100);
     const itemName = R.itemFor(b.name);
     const item = bot.inventory.items().find(i => i.name === itemName);
+    if (!item) return false;
     await bot.equip(item, 'hand');
     try {
       if (r.yaw != null) {
