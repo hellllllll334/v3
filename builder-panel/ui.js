@@ -230,6 +230,7 @@ const PAGE = `<!DOCTYPE html>
       <div class="grid2">
         <div><label>Fly speed (0.6 = 12 blocks/s, max 1)</label><input id="s_speed" type="number" step="0.05" min="0.1" max="1" title="Top speed. If 6b6t pulls a bot back it slows down by itself, then speeds up again when the flight is smooth."></div>
         <div><label>Down speed</label><input id="s_verticalSpeed" type="number" step="0.05"></div>
+        <div><label>Climb speed (0.3 = 6 blocks/s)</label><input id="s_climbSpeed" type="number" step="0.05" min="0.06" max="0.6" title="How fast bots fly upward. Slows down by itself if 6b6t pulls a bot back."></div>
         <div><label>Fly if further than</label><input id="s_minFlyDistance" type="number"></div>
       </div>
     </div>
@@ -365,7 +366,7 @@ function saveForm () {
     host: $('s_host').value, port: num('s_port'), version: $('s_version').value, staggerMs: num('s_staggerMs'),
     joinWaitMs: num('s_joinWaitMs'), portalWalks: num('s_portalWalks'), portalWalksPremium: num('s_portalWalksPremium'), portalTimeoutSec: num('s_portalTimeoutSec'), homeCommand: $('s_homeCommand').value.trim(),
     origin: { x: num('o_x'), y: num('o_y'), z: num('o_z') }, splitAxis: $('s_splitAxis').value,
-    travelMode: $('s_travelMode').value, speed: num('s_speed'), verticalSpeed: num('s_verticalSpeed'),
+    travelMode: $('s_travelMode').value, speed: num('s_speed'), verticalSpeed: num('s_verticalSpeed'), climbSpeed: num('s_climbSpeed'),
     minFlyDistance: num('s_minFlyDistance'), placeDelayMs: num('s_placeDelayMs'),
     discordWebhook: $('s_discordWebhook').value.trim(),
     discordToken: $('s_discordToken').value.trim(), discordChannel: $('s_discordChannel').value.trim(),
@@ -382,7 +383,7 @@ function saveForm () {
 
 function fillForm () {
   const s = S.settings;
-  for (const k of ['host','port','version','staggerMs','joinWaitMs','portalWalks','portalWalksPremium','portalTimeoutSec','homeCommand','splitAxis','travelMode','speed','verticalSpeed','minFlyDistance','placeDelayMs'])
+  for (const k of ['host','port','version','staggerMs','joinWaitMs','portalWalks','portalWalksPremium','portalTimeoutSec','homeCommand','splitAxis','travelMode','speed','verticalSpeed','climbSpeed','minFlyDistance','placeDelayMs'])
     if ($('s_' + k)) $('s_' + k).value = s[k];
   $('o_x').value = s.origin.x; $('o_y').value = s.origin.y; $('o_z').value = s.origin.z;
   $('s_rotation').value = s.rotation || 'NONE'; $('s_mirror').value = s.mirror || 'NONE'; $('s_litematicaDir').value = s.litematicaDir || '';

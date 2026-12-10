@@ -170,7 +170,8 @@ function detachControl(bot) {
 
 const CONTROL_DEFAULTS = {
   speed: 0.6,          // blocks per tick sideways (0.6 = 12 blocks/s); drops by itself if 6b6t pulls the bot back
-  verticalSpeed: 0.4,  // blocks per tick down (climbing is always slow)
+  verticalSpeed: 0.4,  // blocks per tick down
+  climbSpeed: 0.3,     // blocks per tick up (6 blocks/s); drops with the speed after setbacks
   minSpeed: 0.1,       // never slow below this after rubberbands
   arriveDistance: 1.0,
   timeoutMs: 120000,
@@ -199,28 +200,31 @@ function getEfly (bot, cfg) {
     // "flying" for the rest of the bot = efly has its timer running
     Object.defineProperty(bot, '_controlFly', { configurable: true, get: () => (ef.flying ? ef : null), set: () => {} });
     // physics is off while efly flies, so mineflayer stops counting ticks: keep waitForTicks / placeBlock working
-    // auto speed: a setback (6b6t pulling the bot back) slows it 20%; 8s without one speeds it back up
+    // auto speed: a setback (6b6t pulling the bot back) slows flying AND climbing by 20%;
+    // 8s without one speeds both back up toward the settings
     let seen = 0, lastSetback = 0, lastNote = 0;
+    if (bot._flyFactor == null) bot._flyFactor = 1;
     const adapt = () => {
-      const target = bot._flyTarget || 0.25;
-      if (bot._flySpeed == null) bot._flySpeed = target;
       if (ef.setbacks > seen) {
         seen = ef.setbacks;
         lastSetback = Date.now();
-        bot._flySpeed = Math.max(0.15, Math.min(bot._flySpeed, target) * 0.8);
-        if (Date.now() - lastNote > 5000) { lastNote = Date.now(); bot.emit('elytraNote', `pulled back by the server, flying slower: ${bot._flySpeed.toFixed(2)}`); }
-      } else if (ef.flying && bot._flySpeed < target && Date.now() - lastSetback > 8000) {
-        bot._flySpeed = Math.min(target, bot._flySpeed + 0.03);
+        bot._flyFactor = Math.max(0.2, bot._flyFactor * 0.8);
+        if (Date.now() - lastNote > 5000) { lastNote = Date.now(); bot.emit('elytraNote', `pulled back by the server, flying slower: speed ${(bot._flyTarget * bot._flyFactor).toFixed(2)}, climb ${(bot._climbTarget * bot._flyFactor).toFixed(2)}`); }
+      } else if (ef.flying && bot._flyFactor < 1 && Date.now() - lastSetback > 8000) {
+        bot._flyFactor = Math.min(1, bot._flyFactor + 0.05);
         lastSetback = Date.now() - 6000; // next step up in ~2s
       }
-      ef.speed = Math.min(bot._flySpeed, target);
+      if (ef.toSafe) return; // the friend's emergency move sets its own speed
+      ef.speed = Math.max(0.1, (bot._flyTarget || 0.25) * bot._flyFactor);
+      ef.climb = Math.max(0.06, (bot._climbTarget || 0.06) * bot._flyFactor);
     };
     const ticker = setInterval(() => { if (ef.flying && !bot.physicsEnabled) bot.emit('physicsTick'); adapt(); }, 50);
     bot.once('end', () => { clearInterval(ticker); try { ef.stop('disconnected'); } catch (_) {} });
   }
   bot._flyTarget = Math.min(MAX_SPEED, Number(cfg.speed) || 0.25);
-  if (bot._flySpeed == null || bot._flySpeed > bot._flyTarget) bot._flySpeed = bot._flyTarget;
-  bot._efly.speed = bot._flySpeed;
+  bot._climbTarget = Math.min(0.6, Math.max(0.06, Number(cfg.climbSpeed) || 0.06));
+  bot._efly.speed = Math.max(0.1, bot._flyTarget * (bot._flyFactor || 1));
+  bot._efly.climb = Math.max(0.06, bot._climbTarget * (bot._flyFactor || 1));
   return bot._efly;
 }
 
@@ -292,7 +296,9 @@ async function controlFlyTo (bot, target, opts = {}) {
     }
     try {
       if (!ef.flying) await ef.reopen();
-      await ef.moveTo(leg, { tolerance: leg === target ? Math.min(0.5, cfg.arriveDistance) : 1.5, timeoutMs: 60000 });
+      const dv = leg.minus(bot.entity.position);
+      const legMs = 1000 * (Math.hypot(dv.x, dv.z) / (Math.max(0.1, ef.speed) * 20) + Math.max(0, dv.y) / (Math.max(0.06, ef.climb) * 20));
+      await ef.moveTo(leg, { tolerance: leg === target ? Math.min(0.5, cfg.arriveDistance) : 1.5, timeoutMs: Math.max(30000, legMs * 3) });
       fails = 0;
     } catch (e) {
       fails++;

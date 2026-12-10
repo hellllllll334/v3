@@ -72,7 +72,8 @@ async function travel (runner, pos) {
   const far = bot.entity.position.distanceTo(pos) > (Number(runner.s.minFlyDistance) || 40);
   if (runner.s.travelMode === 'control' && (far || bot._controlFly)) {
     // fly to just above the spot, then drop onto it
-    await controlFlyTo(bot, pos.offset(0.5, 1.2, 0.5), runner.travelOpts({ hover: true, arriveDistance: 0.6, timeoutMs: 60000 }));
+    const far2 = bot.entity.position.distanceTo(pos), up = Math.max(0, pos.y - bot.entity.position.y);
+    await controlFlyTo(bot, pos.offset(0.5, 1.2, 0.5), runner.travelOpts({ hover: true, arriveDistance: 0.6, timeoutMs: 60000 + far2 * 400 + up * 1000 }));
     if (bot._controlFly) { stopControl(bot); await sleep(1500); }
   }
   await walkTo(bot, pos, 2);
@@ -107,7 +108,7 @@ function occupied (bot, cell) {
 
 // Spots to put a shulker down, best first: { target (where it goes), ref (block to click), delta (where on it) }.
 // Needs solid ground, the cell free (air, snow layer or grass) and room above so the lid can open.
-function placeSpots (bot, avoid) {
+function placeSpots (bot, avoid, isBuildCell = () => false) {
   const eye = bot.entity.position.offset(0, 1.62, 0);
   const me = bot.entity.position.floored();
   const spots = [];
@@ -121,6 +122,7 @@ function placeSpots (bot, avoid) {
         const k1 = cellKind(bot.blockAt(target)), k2 = cellKind(bot.blockAt(target.offset(0, 1, 0)));
         if (!k1 || !k2) continue;
         if (avoid.some(v => v.equals(target))) continue;
+        if (isBuildCell(target)) continue; // never on a spot the build still needs
         if (occupied(bot, target)) continue;
         // click the snow/grass itself, or the top of the ground block
         const ref = k1 === 'soft' ? bot.blockAt(target) : b;
@@ -136,15 +138,20 @@ function placeSpots (bot, avoid) {
 }
 
 // put the shulker down near us. Returns the placed block or null.
-async function placeShulker (runner, avoid) {
+const shulkerSlots = bot => new Set(bot.inventory.items().filter(i => isShulker(i.name)).map(i => i.slot));
+const newShulker = (bot, before) => bot.inventory.items().find(i => isShulker(i.name) && !before.has(i.slot));
+
+async function placeShulker (runner, avoid, item) {
   const bot = runner.bot;
-  const spots = placeSpots(bot, avoid);
+  const spots = placeSpots(bot, avoid, p => runner.isBuildCell ? runner.isBuildCell(p) : false);
   if (!spots.length) { runner.log('no free spot to put the shulker down within 3 blocks (needs ground with 2 free blocks above)'); return null; }
   for (const sp of spots.slice(0, 3)) {
     try {
-      const held = bot.inventory.items().filter(i => isShulker(i.name)).slice(-1)[0];
-      if (!held) { runner.log('the shulker is no longer in my inventory'); return null; }
-      await bot.equip(held, 'hand');
+      if (!(bot.heldItem && isShulker(bot.heldItem.name) && item && bot.heldItem.name === item.name)) {
+        const held = (item && bot.inventory.slots[item.slot] && isShulker(bot.inventory.slots[item.slot].name)) ? bot.inventory.slots[item.slot] : null;
+        if (!held) { runner.log('the shulker is no longer in my inventory'); return null; }
+        await bot.equip(held, 'hand');
+      }
       await bot.lookAt(sp.ref.position.plus(sp.delta), true);
       await sleep(80);
       await Promise.race([bot._genericPlace(sp.ref, new Vec3(0, 1, 0), { delta: sp.delta, forceLook: 'ignore', swingArm: 'right' }).catch(() => {}), sleep(2500)]);
@@ -162,9 +169,9 @@ async function placeShulker (runner, avoid) {
 }
 
 // couldn't use it: put the shulker back in the chest rather than throwing it away
-async function returnShulker (runner, chest) {
+async function returnShulker (runner, chest, it) {
   const bot = runner.bot;
-  const item = bot.inventory.items().filter(i => isShulker(i.name)).slice(-1)[0];
+  const item = it && bot.inventory.slots[it.slot] && isShulker(bot.inventory.slots[it.slot].name) ? bot.inventory.slots[it.slot] : null;
   if (!item) return;
   try {
     const win = await openWithEmptyHand(bot, chest);
@@ -221,6 +228,81 @@ async function makeRoom (runner, win, need, urgent, wantFree = 8) {
   }
   if (freed) runner.log(`inventory was full: put back ${Object.entries(put).map(([n, c]) => c + ' ' + n).join(', ')}`);
   return freed;
+}
+
+// break a placed shulker and pick it up again. Returns the shulker item (or null).
+async function breakAndPickUp (runner, placed) {
+  const bot = runner.bot;
+  const target = placed.position;
+  const before = shulkerSlots(bot);
+  await equipPickaxe(bot);
+  try { await bot.dig(placed, true); } catch (e) { runner.log('could not break the shulker: ' + e.message); }
+  for (let t = 0; t < 30; t++) {
+    const got = newShulker(bot, before);
+    if (got) return got;
+    if (t === 3) {
+      // not picked up by itself: go onto it
+      if (bot._controlFly) await controlFlyTo(bot, target.offset(0.5, 0.2, 0.5), runner.travelOpts({ hover: true, arriveDistance: 0.4, timeoutMs: 8000 })).catch(() => {});
+      else await walkTo(bot, target, 0, 5000);
+    }
+    await sleep(200);
+  }
+  runner.log(`didn't pick the shulker back up (it should be on the ground at ${target})`);
+  return null;
+}
+
+// The bot ran out: look in the shulkers it CARRIES first. Put one down right here, take the blocks,
+// pick it back up. No trip to the refill chest needed. Returns how many blocks it got.
+async function unpackCarried (runner, need) {
+  const bot = runner.bot;
+  const urgent = new Set(Object.keys(runner.missing || {}).filter(n => need[n] > 0));
+  let taken = 0;
+  const tried = new Set();
+  for (let round = 0; round < 4; round++) {
+    if (runner.bot !== bot || !runner.wanted) break;
+    let best = null;
+    for (const it of bot.inventory.items().filter(i => isShulker(i.name))) {
+      if (tried.has(it.slot)) continue;
+      const inside = shulkerContents(it, bot.registry);
+      if (!inside) continue;
+      let score = 0;
+      for (const n of Object.keys(inside)) if (need[n] > 0) score += Math.min(inside[n], need[n]) * (urgent.has(n) ? 100 : 1);
+      if (score > 0 && (!best || score > best.score)) best = { it, score, inside };
+    }
+    if (!best) break;
+    tried.add(best.it.slot);
+    if (round === 0) runner.setStatus('unpacking a shulker');
+    runner.log(`using a ${best.it.name} I carry: ${Object.entries(best.inside).filter(([n]) => need[n] > 0).slice(0, 5).map(([n, c]) => c + ' ' + n).join(', ')}`);
+    const placed = await placeShulker(runner, [], best.it);
+    if (!placed) break;
+
+    let box = null;
+    try { box = await openWithEmptyHand(bot, placed); } catch (e) { runner.log('could not open my shulker: ' + e.message); }
+    let left = 0;
+    if (box) {
+      await sleep(300);
+      for (const it of box.containerItems().sort((a, b) => urgent.has(b.name) - urgent.has(a.name))) {
+        if (!(need[it.name] > 0)) continue;
+        if (freeSlots(bot) < 1) {
+          // full: swap a stack of junk (not needed by the build, not gear) into the shulker
+          const junk = bot.inventory.items().find(i => !KEEP.test(i.name) && !(need[i.name] > 0));
+          if (!junk) break;
+          try { await box.deposit(junk.type, null, junk.count, junk.nbt); } catch (_) { break; }
+        }
+        const n = Math.min(it.count, need[it.name]);
+        try { await box.withdraw(it.type, null, n); need[it.name] -= n; taken += n; } catch (_) { break; }
+      }
+      left = box.containerItems().length;
+      box.close();
+      await sleep(200);
+    }
+    const back = await breakAndPickUp(runner, placed);
+    if (back && !left) { await bot.tossStack(back).catch(() => {}); runner.log('that shulker is empty now, dropped it'); }
+    if (!Object.values(need).some(n => n > 0) || !urgent.size || [...urgent].every(n => countInv(bot, n) > 0)) break;
+  }
+  if (taken) runner.log(`took ${taken} blocks from my own shulkers`);
+  runner.setStatus('building');
+  return taken;
 }
 
 // need: { blockName: count still needed }. Returns how many blocks were taken.
@@ -294,19 +376,20 @@ async function refillFromChest (runner, need) {
       tried.add(best.it.slot);
       runner.log(`chest: ${shulkers.length} shulker(s); taking the ${best.it.name}${best.inside ? ' with ' + Object.entries(best.inside).filter(([n]) => need[n] > 0).map(([n, c]) => c + ' ' + n).join(', ') : ' (contents unknown)'}`);
       const before = bot.inventory.items().filter(i => isShulker(i.name)).length;
+      const slotsBefore = shulkerSlots(bot);
       try {
         await win.withdraw(best.it.type, null, 1, best.it.nbt);
       } catch (e) { runner.log('could not take a shulker: ' + e.message); win.close(); break; }
       win.close();
       await sleep(300);
-      const shulkerItem = bot.inventory.items().filter(i => isShulker(i.name)).slice(-1)[0];
+      const shulkerItem = newShulker(bot, slotsBefore);
       runner.log(shulkerItem ? 'got the shulker' : 'the shulker did not arrive (the server may have refused the click)');
       if (!shulkerItem || bot.inventory.items().filter(i => isShulker(i.name)).length <= before) { runner.log('shulker did not arrive in inventory'); break; }
 
       // 2) put it down next to us (snow layers / grass are fine, they get replaced)
       const avoid = [chestPos, ...[[1, 0], [-1, 0], [0, 1], [0, -1]].map(([x, z]) => chestPos.offset(x, 0, z)).filter(p => { const b = bot.blockAt(p); return b && /chest/.test(b.name); })];
-      const placed = await placeShulker(runner, avoid);
-      if (!placed) { await returnShulker(runner, chest); break; }
+      const placed = await placeShulker(runner, avoid, shulkerItem);
+      if (!placed) { await returnShulker(runner, chest, shulkerItem); break; }
       const target = placed.position;
       runner.log(`placed the shulker at ${target}`);
 
@@ -331,13 +414,9 @@ async function refillFromChest (runner, need) {
       }
 
       // 4) break it and pick it back up
-      await equipPickaxe(bot);
-      try { await bot.dig(placed, true); } catch (e) { runner.log('could not break the shulker: ' + e.message); }
-      await walkTo(bot, target, 0, 5000);
-      await sleep(800);
+      const back = await breakAndPickUp(runner, placed);
 
       // 5) drop it somewhere out of the way
-      const back = bot.inventory.items().filter(i => isShulker(i.name)).slice(-1)[0];
       if (back) await dropShulker(runner, back, chestPos);
     }
 
@@ -467,4 +546,4 @@ async function restockElytra (runner) {
   }, '_elytraLock');
 }
 
-module.exports = { travel, makeRoom, placeSpots, placeShulker, cellKind, refillFromChest, shulkerContents, isShulker, needsElytra, restockElytra, elytraLeft, currentElytra };
+module.exports = { travel, unpackCarried, breakAndPickUp, makeRoom, placeSpots, placeShulker, cellKind, refillFromChest, shulkerContents, isShulker, needsElytra, restockElytra, elytraLeft, currentElytra };

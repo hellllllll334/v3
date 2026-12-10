@@ -4,7 +4,7 @@ const mineflayer = require('mineflayer');
 const { pathfinder, Movements, goals } = require('mineflayer-pathfinder');
 const { Vec3 } = require('vec3');
 const { controlFlyTo, hover, stopControl, goTo } = require('./elytra');
-const { refillFromChest, needsElytra, restockElytra } = require('./refill');
+const { refillFromChest, unpackCarried, needsElytra, restockElytra } = require('./refill');
 const R = require('./rules');
 const G = require('./joinguard');
 const { fixEntityAction } = require('./protofix');
@@ -374,6 +374,7 @@ class BotRunner extends EventEmitter {
       mode: this.s.travelMode,
       speed: Number(this.s.speed) || 1.0,
       verticalSpeed: Number(this.s.verticalSpeed) || 0.5,
+      climbSpeed: Number(this.s.climbSpeed) || 0.3,
       minDistance: Number(this.s.minFlyDistance) || 40,
       requireGlide: this.s.requireGlide !== false,
       ...extra
@@ -769,6 +770,11 @@ class BotRunner extends EventEmitter {
         }
         if (this.status === 'travelling') this.setStatus('building');
         const miss = Object.keys(this.missing);
+        if (miss.length) {
+          // own shulkers first: no trip to the chest
+          const got = await unpackCarried(this, this.stillNeeded(pending)).catch(e => { this.log('unpacking my shulker: ' + e.message); return 0; });
+          if (got > 0) { this.missing = {}; continue; }
+        }
         if (miss.length && this.s.refillEnabled) {
           const need = this.stillNeeded(pending);
           const got = await refillFromChest(this, need).catch(e => { this.log('refill error: ' + e.message); return 0; });
@@ -806,6 +812,16 @@ class BotRunner extends EventEmitter {
   }
 
   // blocks still to place minus what's already in the inventory
+  // is this spot part of the build? (never put a shulker there)
+  isBuildCell (p) {
+    if (!this.job) return false;
+    if (!this._cells || this._cellsFor !== this.job) {
+      this._cellsFor = this.job;
+      this._cells = new Set(this.job.blocks.map(b => b.pos.x + ',' + b.pos.y + ',' + b.pos.z));
+    }
+    return this._cells.has(p.x + ',' + p.y + ',' + p.z);
+  }
+
   stillNeeded (remaining) {
     const need = {};
     for (const b of remaining) { const it = R.itemFor(b.name); need[it] = (need[it] || 0) + 1; }

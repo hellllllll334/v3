@@ -163,6 +163,7 @@ const DEFAULT_SETTINGS = {
   speed: 0.6,
   homeCommand: '',     // e.g. /home build - sent when a bot ends up far from the build (after dying)
   verticalSpeed: 0.4,
+  climbSpeed: 0.3,
   minFlyDistance: 40,
   requireGlide: true,
   openVerifyLinks: true,
