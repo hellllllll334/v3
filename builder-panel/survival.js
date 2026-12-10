@@ -89,7 +89,7 @@ function attachSurvival (runner, bot) {
     if (!(bot.food != null && bot.food < below) && !lowHealth) return;
     const food = pickFood(bot, lowHealth);
     if (!food) {
-      if (Date.now() - warnedNoFood > 120000) { warnedNoFood = Date.now(); runner.log(`hungry (${bot.food}/20) but has no safe food`); runner.alert('nofood', `${runner.account.username} is hungry (${bot.food}/20) and has no food`); }
+      if (Date.now() - warnedNoFood > 120000) { warnedNoFood = Date.now(); runner.log(`hungry (${bot.food}/20) but has no safe food`); runner.alert('nofood', `${runner.account.username} is hungry (${bot.food}/20) and has no food`, { detail: `Hunger **${bot.food}/20** and nothing safe to eat. Give it bread, steak or golden carrots.` }); }
       return;
     }
     eating = true;
@@ -129,7 +129,7 @@ function attachSurvival (runner, bot) {
   // a totem popped (entity status 35 on ourselves): put the next one in straight away
   bot._client.on('entity_status', p => {
     if (bot.entity && p.entityId === bot.entity.id && p.entityStatus === 35) {
-      runner.log('totem used!'); runner.alert('totem', `${runner.account.username} just used a totem`); setTimeout(keepTotem, 100);
+      runner.log('totem used!'); { const left = bot.inventory.items().filter(i => i.name === 'totem_of_undying').reduce((n, i) => n + i.count, 0); runner.alert('totem', `${runner.account.username} just used a totem`, { detail: left ? `${left} totem${left > 1 ? 's' : ''} left in its inventory.` : '**No totems left!** Give it more.' }); } setTimeout(keepTotem, 100);
     }
   });
   bot.on('health', () => { maybeEat().catch(() => {}); });

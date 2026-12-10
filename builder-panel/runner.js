@@ -61,7 +61,8 @@ class BotRunner extends EventEmitter {
   setStatus (s) { this.status = s; }
 
   // Discord alert (the panel decides whether it's switched on and holds back repeats)
-  alert (kind, text) { this.emit('alert', kind, text, this.account.username); }
+  // extra: { detail, link, reason, blocks } - shown nicely in Discord
+  alert (kind, text, extra = {}) { this.emit('alert', kind, text, this.account.username, extra); }
 
   // "Restock" button: go to the chests now, not only when something runs out
   requestRestock () {
@@ -214,7 +215,7 @@ class BotRunner extends EventEmitter {
       if (opts.auth === 'microsoft' && /fetch failed|ENOTFOUND|auth/i.test(e.message)) this.log('premium sign-in failed: ' + e.message + ' (check your internet, then press Start)');
       else this.log('error: ' + e.message);
     });
-    bot.on('death', () => { this.log('died'); this.alert('death', `${this.account.username} died at ${bot.entity ? bot.entity.position.floored() : '?'}`); });
+    bot.on('death', () => { this.log('died'); this.alert('death', `${this.account.username} died at ${bot.entity ? bot.entity.position.floored() : '?'}`, { detail: 'It respawns and carries on, but its items may be on the ground there.' }); });
     bot.on('elytraNote', m => this.log(m));
     bot.on('end', (why) => {
       if (bot !== this.bot) return;
@@ -232,8 +233,8 @@ class BotRunner extends EventEmitter {
         this.wanted = false;
         this.setStatus(d.status);
         for (const l of d.lines || [d.why]) this.log(l);
-        if (d.link) { this.verifyUrl = d.link; this.emit('verify', d.link); this.alert('verify', `${this.account.username} needs verifying: ${d.link}`); }
-        else this.alert('stopped', `${this.account.username} stopped: ${d.status}. ${(d.lines || []).join(' ')}`.trim());
+        if (d.link) { this.verifyUrl = d.link; this.emit('verify', d.link); this.alert('verify', `${this.account.username} needs verifying: ${d.link}`, { link: d.link }); }
+        else this.alert('stopped', `${this.account.username} stopped: ${d.status}. ${(d.lines || []).join(' ')}`.trim(), { reason: d.status, detail: (d.lines || []).join('\n') });
         return;
       }
       if (d.status) this.cooldownStatus = d.status;
@@ -248,7 +249,7 @@ class BotRunner extends EventEmitter {
     if (this.failures >= G.MAX_FAILURES) {
       this.wanted = false;
       this.setStatus('gave up');
-      this.alert('stopped', `${this.account.username} gave up after ${this.failures} failed joins (last: ${d.why || 'unknown'})`);
+      this.alert('stopped', `${this.account.username} gave up after ${this.failures} failed joins (last: ${d.why || 'unknown'})`, { reason: `gave up after ${this.failures} failed joins`, detail: `Last problem: ${d.why || 'unknown'}\nCheck your internet, then press Start again.` });
       this.log(`tried ${this.failures} times in a row without getting in (last: ${d.why || 'unknown'}). Check your internet, then press Start later.`);
       return;
     }
@@ -700,7 +701,7 @@ class BotRunner extends EventEmitter {
         }
         if (miss.length) {
           this.setStatus('missing blocks');
-          this.alert('missing', `${this.account.username} is out of: ${miss.join(', ')}`);
+          this.alert('missing', `${this.account.username} is out of: ${miss.join(', ')}`, { blocks: miss, detail: this.s.refillEnabled ? 'The refill chest has none of these either.' : 'Put them in its inventory, or turn on the refill chest.' });
           this.log('out of: ' + miss.join(', ') + (this.s.refillEnabled ? ' and the refill chest has none' : ' (turn on the refill chest, or put them in the bot\'s inventory)'));
           this.missing = {};
           await sleep(this.s.refillEnabled ? 30000 : 10000);
@@ -725,7 +726,7 @@ class BotRunner extends EventEmitter {
     this.done = true;
     this.setStatus('done');
     this.log(`finished: ${this.placed} placed, ${this.skipped} skipped`);
-    this.alert('done', `${this.account.username} finished its part: ${this.placed} placed${this.skipped ? ', ' + this.skipped + ' skipped' : ''}`);
+    this.alert('done', `${this.account.username} finished its part: ${this.placed} placed${this.skipped ? ', ' + this.skipped + ' skipped' : ''}`, { detail: `Placed **${this.placed}** blocks` + (this.skipped ? `, skipped ${this.skipped}` : '') + '.' });
     this.emit('progress');
   }
 

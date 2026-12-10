@@ -171,7 +171,7 @@ async function refillFromChest (runner, need) {
       if (!best) {
         win.close();
         runner.log(shulkers.length ? 'no shulker in the chest has the blocks I need' : 'the refill chest has no shulkers in it');
-        runner.alert('chest', shulkers.length ? `the refill chest has no shulkers with what ${runner.account.username} needs` : 'the refill chest is empty');
+        runner.alert('chest', shulkers.length ? `the refill chest has no shulkers with what ${runner.account.username} needs` : 'the refill chest is empty', { reason: 'Refill chest', detail: shulkers.length ? 'None of the shulkers have the blocks it needs. Add more shulkers.' : 'The refill chest is empty. Fill it with shulkers of blocks.', blocks: Object.keys(need).filter(n => need[n] > 0) });
         break;
       }
       tried.add(best.it.slot);
@@ -313,7 +313,7 @@ async function restockElytra (runner) {
     if (!fresh) {
       win.close();
       runner.log('the elytra chest has no usable elytras left');
-      runner.alert('chest', 'the elytra chest has no usable elytras left');
+      runner.alert('chest', 'the elytra chest has no usable elytras left', { reason: 'Elytra chest', detail: 'No usable elytras left. Put some fresh elytras in the chest.' });
       runner.setStatus('building');
       return false;
     }

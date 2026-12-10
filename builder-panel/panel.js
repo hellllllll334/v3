@@ -180,6 +180,7 @@ const runners = new Map(); // account id -> BotRunner
 const events = [];          // panel-wide log
 let schemInfo = null;       // { file, size, blocks, counts }
 let buildBlocks = [];       // every block of the current build, in world coords
+let buildStartedAt = 0;   // for "took X" in the complete alert
 let overall = null;         // full-build progress, worked out every 2s
 const rateLog = [];         // [time, blocks placed by bots]
 
@@ -304,9 +305,66 @@ function discordReady () {
   const st = state.settings;
   return !!((st.discordToken && st.discordChannel) || st.discordWebhook || process.env.PANEL_WEBHOOK_TEST);
 }
-async function sendDiscord (text, force) {
+function panelVersion () {
+  if (global.__panelVersion) return global.__panelVersion;
+  try { return require('./version.json').version; } catch (_) { return '?'; }
+}
+// how each kind of alert looks in Discord
+const LOOK = {
+  test: { color: 0x5865F2, icon: '✅', title: () => 'Connected' },
+  // (name: what the Test message lists under "Alerts on")
+  complete: { color: 0x2ECC71, icon: '🎄', name: 'build complete', title: () => 'Build complete!' },
+  done: { color: 0x57F287, icon: '🏁', name: 'bot finished', title: w => `${w} finished its part` },
+  verify: { color: 0xFEE75C, icon: '🔐', name: 'verify', title: w => `${w} needs verifying` },
+  stopped: { color: 0xED4245, icon: '⛔', name: 'stopped', title: w => `${w} stopped` },
+  missing: { color: 0xE67E22, icon: '📦', name: 'out of blocks', title: w => `${w} is out of blocks` },
+  chest: { color: 0xE67E22, icon: '🧰', name: 'chests', title: (w, x) => `${x.reason || 'Chest'} problem` },
+  death: { color: 0x992D22, icon: '💀', name: 'death', title: w => `${w} died` },
+  totem: { color: 0xF1C40F, icon: '🛡️', name: 'totem', title: w => `${w} used a totem` },
+  nofood: { color: 0xE67E22, icon: '🍖', name: 'no food', title: w => `${w} is hungry` }
+};
+const fmt = n => Number(n || 0).toLocaleString('en-GB');
+const bar = (done, total) => {
+  const p = total ? Math.max(0, Math.min(1, done / total)) : 0;
+  const full = Math.floor(p * 12);
+  return '`' + '█'.repeat(full) + '░'.repeat(12 - full) + '` ' + Math.floor(p * 100) + '%';
+};
+const ago = ms => { const m = Math.round(ms / 60000); return m < 1 ? 'under a minute' : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
+
+// kind + plain text + the bot's info -> a Discord embed message
+function discordMessage (kind, text, who, extra = {}, info = null) {
+  const look = LOOK[kind] || { color: 0x99AAB5, icon: '🔔', title: () => 'Alert' };
+  const e = { color: look.color, title: `${look.icon}  ${look.title(who, extra)}`, fields: [], footer: { text: `6b6t Builder Panel v${panelVersion()}${state.settings.schematic ? ' • ' + state.settings.schematic : ''}` }, timestamp: new Date().toISOString() };
+  const desc = [];
+  if (extra.reason && kind === 'stopped') desc.push(`**${extra.reason}**`);
+  if (extra.link) desc.push(`**[👉 Open the verification page](${extra.link})**`, 'The bot waits here until you\'ve verified, then press ▶ on it.');
+  if (extra.detail) desc.push(extra.detail);
+  if (extra.blocks && extra.blocks.length) {
+    const list = extra.blocks.slice(0, 12).map(n => '• `' + n + '`').join('\n');
+    desc.push(list + (extra.blocks.length > 12 ? `\n…and ${extra.blocks.length - 12} more` : ''));
+  }
+  if (!desc.length) desc.push(text);
+  e.description = desc.join('\n').slice(0, 3900);
+  if (info && kind !== 'complete') {
+    if (info.pos) e.fields.push({ name: '📍 Position', value: '`' + info.pos.replace(/[()]/g, '') + '`', inline: true });
+    if (info.health != null && kind !== 'done') e.fields.push({ name: '❤️ Health', value: `${info.health}/20`, inline: true });
+    if (info.total && (info.done || !['verify', 'stopped'].includes(kind))) e.fields.push({ name: '🧱 Its part', value: `${bar(info.done, info.total)}\n${fmt(info.done)} / ${fmt(info.total)}`, inline: true });
+  }
+  if (overall && overall.total && kind !== 'test') {
+    e.fields.push({ name: kind === 'complete' ? '🏗️ Blocks' : '🏗️ Whole build', value: `${bar(overall.done, overall.total)}\n${fmt(overall.done)} / ${fmt(overall.total)}`, inline: true });
+  }
+  if (kind === 'complete') {
+    e.description = `**${fmt(extra.placed)}** blocks placed by **${extra.bots}** bot${extra.bots === 1 ? '' : 's'}.`;
+    if (buildStartedAt) e.fields.push({ name: '⏱️ Took', value: ago(Date.now() - buildStartedAt), inline: true });
+  }
+  return { content: '', embeds: [e] };
+}
+
+async function sendDiscord (msg, force) {
   const st = state.settings;
-  const content = String(text).slice(0, 1900);
+  if (typeof msg === 'string') msg = { content: msg };
+  const content = String(msg.content || '').slice(0, 1900);
+  const embeds = msg.embeds || [];
   const token = String(st.discordToken || '').trim().replace(/^Bot\s+/i, '');
   const channel = String(st.discordChannel || '').trim();
   if (token && channel) {
@@ -314,12 +372,12 @@ async function sendDiscord (text, force) {
     const r = await fetch(`${DISCORD_API}/channels/${channel}/messages`, {
       method: 'POST',
       headers: { Authorization: 'Bot ' + token, 'Content-Type': 'application/json', 'User-Agent': 'DiscordBot (6b6t-builder-panel, 3)' },
-      body: JSON.stringify({ content, allowed_mentions: { parse: [] } })
+      body: JSON.stringify({ content, embeds, allowed_mentions: { parse: [] } })
     });
     if (r.status === 429) { // rate limited: wait and try once more
       const j = await r.json().catch(() => ({}));
       await new Promise(res => setTimeout(res, Math.min(10000, (j.retry_after || 2) * 1000)));
-      return sendDiscord(text, force);
+      return sendDiscord(msg, force);
     }
     if (!r.ok) {
       const why = r.status === 401 ? 'the bot token is wrong' : r.status === 403 ? 'the bot can\'t post in that channel (check it\'s in the server and has Send Messages there)' : r.status === 404 ? 'that channel wasn\'t found (check the channel ID)' : 'Discord said ' + r.status;
@@ -332,10 +390,10 @@ async function sendDiscord (text, force) {
     if (force) throw new Error('enter your Discord bot token and a channel ID first');
     return;
   }
-  const r = await fetch(process.env.PANEL_WEBHOOK_TEST || url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: '6b6t Builder', content, allowed_mentions: { parse: [] } }) });
+  const r = await fetch(process.env.PANEL_WEBHOOK_TEST || url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: '6b6t Builder', content, embeds, allowed_mentions: { parse: [] } }) });
   if (!r.ok && force) throw new Error('Discord said ' + r.status + ' - check the webhook link');
 }
-function alertDiscord (kind, text, who = 'panel') {
+function alertDiscord (kind, text, who = 'panel', extra = {}, info = null) {
   const ev = state.settings.discordEvents || {};
   if (!discordReady()) return;
   if (ev[kind] === false) return;
@@ -343,7 +401,8 @@ function alertDiscord (kind, text, who = 'panel') {
   if (Date.now() - (lastAlert.get(key) || 0) < 10 * 60000) return; // no spam: same alert at most every 10 min
   lastAlert.set(key, Date.now());
   // one at a time, in order (a rate-limited message must not be overtaken)
-  discordQueue = discordQueue.then(() => sendDiscord(text)).catch(e => note('discord alert failed: ' + e.message));
+  const msg = discordMessage(kind, text, who, extra, info);
+  discordQueue = discordQueue.then(() => sendDiscord(msg)).catch(e => note('discord alert failed: ' + e.message));
 }
 
 function listSchematics () {
@@ -378,6 +437,7 @@ function splitBlocks (blocks, n, axis) {
 async function startAll () {
   stopAll();
   const accounts = state.accounts.filter(a => a.enabled !== false && a.username);
+  buildStartedAt = Date.now();
   if (!accounts.length) throw new Error('add at least one account');
   if (accounts.length > 3) note(`warning: 6b6t allows 3 accounts per IP; ${accounts.length} are ticked, so some will be kicked with "connected account limit"`);
   const schem = await loadSchematic();
@@ -398,11 +458,12 @@ async function startAll () {
     const r = new BotRunner(acc, settings, { blocks: parts[i] });
     r.on('log', note);
     r.on('verify', url => { if (state.settings.openVerifyLinks) openUrl(url); });
-    r.on('alert', (kind, text, who) => {
-      alertDiscord(kind, text, who);
+    r.on('alert', (kind, text, who, extra) => {
+      try { computeOverall(); } catch (_) {}
+      alertDiscord(kind, text, who, extra, r.info());
       if (kind === 'done' && [...runners.values()].every(x => x.done)) {
         const placed = [...runners.values()].reduce((n, x) => n + x.placed, 0);
-        alertDiscord('complete', `🎄 Build complete! ${placed} blocks placed by ${runners.size} bot(s).`);
+        alertDiscord('complete', `🎄 Build complete! ${placed} blocks placed by ${runners.size} bot(s).`, 'panel', { placed, bots: runners.size });
       }
     });
     runners.set(acc.id, r);
@@ -547,7 +608,12 @@ const server = http.createServer(async (req, res) => {
         await loadSchematic().catch(e => note('schematic problem: ' + e.message));
         return send(res, 200, { ok: true });
       }
-      case '/api/discord/test': await sendDiscord('✅ 6b6t Builder Panel is connected to this channel.', true); return send(res, 200, { ok: true });
+      case '/api/discord/test': {
+        const on = Object.entries(state.settings.discordEvents || {}).filter(([, v]) => v !== false).map(([k]) => LOOK[k] ? LOOK[k].icon + ' ' + LOOK[k].name : k);
+        const m = discordMessage('test', '', 'panel', { detail: 'Alerts from your builder bots will show up in this channel.' });
+        m.embeds[0].fields.push({ name: '🤖 Bots', value: String(state.accounts.length), inline: true }, { name: '🔔 Alerts on', value: on.join(' · ') || 'none', inline: false });
+        await sendDiscord(m, true);
+      } return send(res, 200, { ok: true });
       case '/api/update/check': await checkUpdate(); return send(res, 200, { ok: true, update });
       case '/api/update/install': await installUpdate(); return send(res, 200, { ok: true });
       case '/api/start': await startAll(); return send(res, 200, { ok: true });
