@@ -4,7 +4,10 @@ const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const { exec } = require('child_process');
-const ROOT = process.env.PANEL_ROOT || (process.pkg ? path.dirname(process.execPath) : __dirname);
+// The app folder (settings, accounts, schematics live here). Installed updates run from <app folder>/code,
+// and the start.bat launcher doesn't say where the app folder is, so step out of code/ ourselves.
+const RUNNING_UPDATE = path.basename(__dirname) === 'code' && fs.existsSync(path.join(__dirname, '..', 'boot.js'));
+const ROOT = process.env.PANEL_ROOT || (process.pkg ? path.dirname(process.execPath) : RUNNING_UPDATE ? path.dirname(__dirname) : __dirname);
 
 // if anything goes wrong while starting, keep the window open and save crash.txt
 let started = false;
@@ -52,6 +55,28 @@ const UPDATE_BASE = process.env.PANEL_UPDATE_URL || 'https://raw.githubuserconte
 const VERSION = global.__panelVersion || require('./version.json').version;
 const SHELL = global.__panelShell || require('./version.json').shell || 1;
 const CODE_DIR = path.join(ROOT, 'code');
+
+// Panel 3.2 to 3.6 started with start.bat saved its data inside code/ after an update. Move it back.
+if (!process.env.PANEL_ROOT && !process.pkg && RUNNING_UPDATE) {
+  try {
+    const stray = path.join(CODE_DIR, 'panel.json');
+    if (fs.existsSync(stray) && (!fs.existsSync(DATA) || fs.statSync(stray).mtimeMs > fs.statSync(DATA).mtimeMs)) {
+      if (fs.existsSync(DATA)) fs.copyFileSync(DATA, DATA + '.before-fix');
+      fs.copyFileSync(stray, DATA);
+    }
+    if (fs.existsSync(stray)) fs.renameSync(stray, stray + '.moved');
+    for (const sub of ['schematics', 'profiles']) {
+      const from = path.join(CODE_DIR, sub), to = path.join(ROOT, sub);
+      if (!fs.existsSync(from)) continue;
+      fs.mkdirSync(to, { recursive: true });
+      for (const f of fs.readdirSync(from)) {
+        const a = path.join(from, f), b = path.join(to, f);
+        if (!fs.existsSync(b) || fs.statSync(a).mtimeMs > fs.statSync(b).mtimeMs) fs.cpSync(a, b, { recursive: true });
+      }
+      fs.rmSync(from, { recursive: true, force: true });
+    }
+  } catch (e) { console.log('could not move old data out of code/: ' + e.message); }
+}
 const newerThan = global.__panelNewer || ((a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); return false; });
 const update = { current: VERSION, latest: null, available: false, needsFull: false, notes: '', checkedAt: null, error: null, installing: false };
 
@@ -718,7 +743,7 @@ server.on('listening', () => {
   note(`panel running at ${url} (keep this window open)`);
   if (state.settings.schematic) loadSchematic().catch(() => {});
   if (!process.env.PANEL_APP) openUrl(url);
-  note(`version ${VERSION}${global.__panelCodeDir && global.__panelCodeDir !== __dirname ? ' (updated)' : ''}`);
+  note(`version ${VERSION}${RUNNING_UPDATE ? ' (updated)' : ''}`);
   if (!process.env.PANEL_NO_UPDATE) {
     checkUpdate().then(u => { if (u.available) note(`update available: ${u.latest}${u.needsFull ? ' (needs a full download)' : ' - press Install in the banner'}`); });
     setInterval(checkUpdate, 30 * 60000);
