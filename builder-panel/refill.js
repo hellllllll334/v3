@@ -233,6 +233,11 @@ async function refillFromChest (runner, need) {
   const wanted = Object.keys(need).filter(k => need[k] > 0);
   if (!wanted.length) return 0;
 
+  if (bot.entity && bot.entity.position.distanceTo(chestPos) > 20000) {
+    runner.log(`the refill chest is ${Math.round(bot.entity.position.distanceTo(chestPos))} blocks away (respawned at spawn?) - going home first`);
+    return 0;
+  }
+
   return withLock(s, async () => {
     if (runner.bot !== bot) return 0;
     runner.setStatus('refilling');
@@ -241,7 +246,7 @@ async function refillFromChest (runner, need) {
 
     const chest = bot.blockAt(chestPos);
     if (!chest || !/chest|barrel|shulker_box/.test(chest.name)) {
-      runner.log(`no chest at ${chestPos} (found ${chest ? chest.name : 'unloaded chunk'}) — check the refill chest coords`);
+      runner.log(chest ? `no chest at ${chestPos} (there is ${chest.name}) — check the refill chest coords` : `couldn't get to the refill chest, still ${Math.round(bot.entity.position.distanceTo(chestPos))} blocks away`);
       return 0;
     }
 
@@ -391,6 +396,13 @@ async function restockElytra (runner) {
   const chestPos = new Vec3(Number(c.x), Number(c.y), Number(c.z));
   const min = Number(s.elytraMinDurability) || 40;
 
+  // thousands of blocks away (respawned at spawn after dying): /home first, the build loop does that
+  if (bot.entity && bot.entity.position.distanceTo(chestPos) > 20000) {
+    if (!runner._saidFarElytra) { runner._saidFarElytra = true; runner.log(`the elytra chest is ${Math.round(bot.entity.position.distanceTo(chestPos))} blocks away (respawned at spawn?) - going home first`); }
+    return false;
+  }
+  runner._saidFarElytra = false;
+
   return withLock(s, async () => {
     if (runner.bot !== bot) return false;
     const old = currentElytra(bot);
@@ -404,7 +416,8 @@ async function restockElytra (runner) {
 
     const chest = bot.blockAt(chestPos);
     if (!chest || !/chest|barrel|shulker_box/.test(chest.name)) {
-      runner.log(`no elytra chest at ${chestPos} (found ${chest ? chest.name : 'unloaded chunk'}) — check its coords`);
+      const away = Math.round(bot.entity.position.distanceTo(chestPos));
+      runner.log(chest ? `no elytra chest at ${chestPos} (there is ${chest.name}) — check its coords` : `couldn't get to the elytra chest, still ${away} blocks away`);
       runner.setStatus('building');
       return false;
     }

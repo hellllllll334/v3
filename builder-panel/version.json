@@ -1,7 +1,7 @@
 {
-  "version": "3.7.0",
+  "version": "3.7.1",
   "shell": 1,
-  "notes": "Bots place the blocks they have first instead of going down and waiting. Full inventory: puts unneeded blocks back in the refill chest, then takes what it's stuck on. Shulkers: works on snow/grass, waits for lag, puts the shulker back if there's no room. Takes loose blocks from the refill chest too. Faster flight (0.6) that slows down by itself if 6b6t pulls the bot back. New /home command setting for bots that respawn at spawn.",
+  "notes": "After dying and respawning at spawn, bots go /home straight away instead of walking toward the far-away elytra or refill chest for minutes. Clearer chest messages.",
   "files": {
     "efly.js": "7950581964037909a9f38a2b868a1bc06b7cf5c82a20c7c43ba3d066a9d57fca",
     "elytra.js": "eddc78ed613c68537f706b462fbcdb51cd3fe36be7a5ed6be6b2af6d0872010b",
@@ -11,7 +11,7 @@
     "panel.js": "3d2b7b1c3d4666fc3c2db8372840fcfa8cec42e35508d3f6d28565b2e751d0de",
     "placement.js": "fdb4b80b9e74f3e4775c3be098fa160ab2e43d1682cd5f8c43195600759fb4d6",
     "protofix.js": "a91598efcff97808a8850c386b480ff86b78eceec3646a71cace8e2faa1a79c7",
-    "refill.js": "a77d7b0772bbb8402a567a7f64855b80fe83b094550f9ce4c35a81b841053833",
+    "refill.js": "5aa9cf58e6e78092f8018415a7668abae2ab2e4aa667022864f43cc98b6f8bc4",
     "rules.js": "3605d6e93a252d3b0783fa0681275e8007a6797087c867a36360b1b5eb4e5506",
     "runner.js": "912cce719c4d17a5f13593c31242e26e5310e8be667e57e7719104ce5bb65917",
     "survival.js": "0f797a9d065f6de554e9845088903697c852b9dc774cf9bad82b9c0714f675c3",
