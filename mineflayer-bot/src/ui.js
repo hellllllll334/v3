@@ -136,6 +136,7 @@ function renderDetail () {
       <label>Schematic (.schem / .schm / .litematic / .nbt)</label>
       <div class="row"><select data-key="schematic" class="grow">\${schemOpts}</select>
         <button class="small" onclick="upload()">Upload…</button></div>
+      <label>Replace blocks (optional)</label><input data-key="replaceBlocks" value="\${esc(c.replaceBlocks)}" placeholder="light_gray_concrete=obsidian">
       <label>Origin (Litematica placement origin)</label>\${posInputs('origin', c.origin)}
       <label>Refill from</label><select data-key="refillMode">
         \${[['chest', 'One supply chest of shulkers'], ['stash', 'Auto stash: search every chest / barrel / shulker nearby']].map(([v, t]) => \`<option value="\${v}" \${(c.refillMode || 'chest') === v ? 'selected' : ''}>\${t}</option>\`).join('')}

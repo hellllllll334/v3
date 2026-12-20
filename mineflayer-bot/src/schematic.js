@@ -88,7 +88,29 @@ function shouldSkip (st) {
 /**
  * @returns {{name:string, blocks: {x:number,y:number,z:number,name:string,props:object,item:string}[], maxY:number}}
  */
-async function loadSchematic (file, registry, { mirror = 'none', rotation = 0 } = {}) {
+/**
+ * "light_gray_concrete=obsidian, glass=tinted_glass" -> Map. Also accepts -> and new lines.
+ * Throws if a name isn't a real block.
+ */
+function parseReplace (text, registry) {
+  const m = new Map()
+  for (const part of String(text || '').split(/[,;\n]+/)) {
+    const t = part.trim()
+    if (!t) continue
+    const mm = t.match(/^(?:minecraft:)?([a-z0-9_]+)\s*(?:=|->|>|:)\s*(?:minecraft:)?([a-z0-9_]+)$/i)
+    if (!mm) throw new Error(`can't read "${t}" in Replace blocks (write it like light_gray_concrete=obsidian)`)
+    const from = mm[1].toLowerCase(); const to = mm[2].toLowerCase()
+    if (registry) {
+      if (!registry.blocksByName[from]) throw new Error(`Replace blocks: "${from}" is not a block`)
+      if (!registry.blocksByName[to]) throw new Error(`Replace blocks: "${to}" is not a block`)
+    }
+    m.set(from, to)
+  }
+  return m
+}
+
+async function loadSchematic (file, registry, { mirror = 'none', rotation = 0, replace = '' } = {}) {
+  const swap = parseReplace(replace, registry)
   const root = readNbt(fs.readFileSync(file))
   const turns = (((rotation / 90) | 0) % 4 + 4) % 4
   const out = []
@@ -96,6 +118,16 @@ async function loadSchematic (file, registry, { mirror = 'none', rotation = 0 } 
 
   const add = (x, y, z, st) => {
     if (!st || shouldSkip(st)) return
+    if (swap.has(st.name)) {
+      // Swap the block, keeping only the properties the new block has (e.g. stairs -> other stairs keep facing)
+      const to = swap.get(st.name)
+      const def = registry.blocksByName[to]
+      const keys = new Set((def && def.states ? def.states : []).map(x => x.name))
+      const props = {}
+      for (const [k, v] of Object.entries(st.props)) if (keys.has(k)) props[k] = v
+      st = { name: to, props }
+      if (shouldSkip(st)) return
+    }
     st = transformState(st, mirror, turns)
     const itemName = ITEM_FOR[st.name] || st.name
     if (!registry.itemsByName[itemName]) { unknown.add(st.name); return }
@@ -176,4 +208,4 @@ async function loadSchematic (file, registry, { mirror = 'none', rotation = 0 } 
   return { name, blocks: out, maxY, unknown: [...unknown] }
 }
 
-module.exports = { loadSchematic }
+module.exports = { parseReplace, loadSchematic }

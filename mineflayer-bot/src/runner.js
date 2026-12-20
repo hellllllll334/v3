@@ -15,7 +15,7 @@ const { proxyOptions, parseProxy } = require('./proxy')
 const schemCache = new Map()
 function loadShared (file, registry, opts) {
   const st = fs.statSync(file)
-  const k = `${file}|${st.mtimeMs}|${opts.rotation}|${opts.mirror}`
+  const k = `${file}|${st.mtimeMs}|${opts.rotation}|${opts.mirror}|${opts.replace || ''}`
   if (!schemCache.has(k)) {
     for (const old of [...schemCache.keys()]) if (old.startsWith(file + '|')) schemCache.delete(old) // file changed
     const p = loadSchematic(file, registry, opts)
@@ -40,6 +40,7 @@ const DEFAULTS = {
   schematic: '',
   origin: { x: 0, y: 0, z: 0 },
   rotation: 0,
+  replaceBlocks: '', // e.g. light_gray_concrete=obsidian (comma separated)
   mirror: 'none',
   refillMode: 'chest', // chest = shulkers in one supply chest, stash = search every container around stashCenter
   supplyChest: { x: 0, y: 0, z: 0 },
@@ -278,7 +279,7 @@ class BotRunner extends EventEmitter {
       const file = path.isAbsolute(this.cfg.schematic) ? this.cfg.schematic : path.join(this.root, 'schematics', this.cfg.schematic)
       if (!fs.existsSync(file)) throw new Error(`schematic not found: ${file}`)
       this.log(`Loading ${path.basename(file)}...`)
-      const schem = await loadShared(file, bot.registry, { rotation: this.cfg.rotation, mirror: this.cfg.mirror })
+      const schem = await loadShared(file, bot.registry, { rotation: this.cfg.rotation, mirror: this.cfg.mirror, replace: this.cfg.replaceBlocks })
       this.log(`Loaded "${schem.name}": ${schem.blocks.length} blocks, ${schem.maxY + 1} tall.`)
       if (schem.unknown.length) this.log(`Skipping blocks with no item: ${schem.unknown.slice(0, 8).join(', ')}`)
       this.builder = new Builder(schem, this.cfg, (m) => this.log(m))

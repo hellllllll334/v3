@@ -179,6 +179,7 @@ function cleanConfig (body) {
     } else out[k] = String(v)
   }
   if (out.schematic) out.schematic = path.basename(out.schematic)
+  if (out.replaceBlocks) { out.replaceBlocks = out.replaceBlocks.trim(); require('./schematic').parseReplace(out.replaceBlocks, require('prismarine-registry')('1.21.11')) }
   if (out.proxy) { out.proxy = out.proxy.trim(); parseProxy(out.proxy) } // throws if it can't be read
   if (out.username && !/^[A-Za-z0-9_]{3,16}$/.test(out.username)) throw new Error('username must be 3-16 letters, digits or _')
   return out
