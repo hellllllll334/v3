@@ -13,6 +13,15 @@ Run as many builder bots as you like from one page in your browser. Each bot log
 
 Add one bot per account. Several bots can build the same schematic together: give them the same schematic and origin.
 
+## Auto stash mode
+Set **Refill from** to *Auto stash* and fill in **Stash center** (a block in the middle of your stash) and **Stash radius** (default 16, max 64). The bot then:
+- finds every chest, trapped chest, barrel and placed shulker box in that area (it never takes from the build itself),
+- reads what's inside the shulkers sitting in chests without opening them, and remembers what each container holds,
+- works out what the next part of the build needs (bottom-up, as much as fits in its inventory) and goes only to the containers that have it,
+- for a shulker in a chest: takes it out, puts it down, takes what it needs, breaks it, picks it up and puts it back in the same slot.
+
+It looks for new containers every 10 minutes (setting). If the stash runs out of a block it says so in the log, builds what it can and checks again every minute. Chests need air above them to open, and there must be a free floor spot next to a chest to put a shulker down.
+
 ## Travel
 **Travel** setting: *Auto* (default) hovers with an elytra if the bot has one and walks if it doesn't; or force *Walk* / *Elytra hover*. Walking uses pathfinding that never digs, never pillars and never drops more than 2 blocks.
 

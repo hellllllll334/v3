@@ -126,7 +126,12 @@ function renderDetail () {
       <div class="row"><select data-key="schematic" class="grow">\${schemOpts}</select>
         <button class="small" onclick="upload()">Upload…</button></div>
       <label>Origin (Litematica placement origin)</label>\${posInputs('origin', c.origin)}
-      <label>Supply chest (shulkers)</label>\${posInputs('supplyChest', c.supplyChest)}
+      <label>Refill from</label><select data-key="refillMode">
+        \${[['chest', 'One supply chest of shulkers'], ['stash', 'Auto stash: search every chest / barrel / shulker nearby']].map(([v, t]) => \`<option value="\${v}" \${(c.refillMode || 'chest') === v ? 'selected' : ''}>\${t}</option>\`).join('')}
+      </select>
+      <label>Supply chest (shulkers) &middot; used in supply chest mode</label>\${posInputs('supplyChest', c.supplyChest)}
+      <label>Stash center &middot; used in auto stash mode</label>\${posInputs('stashCenter', c.stashCenter)}
+      \${num('stashRadius', c.stashRadius, 'Stash radius (blocks, max 64)')}
       <label>XP bottle chest (0,0,0 = use the supply chest)</label>\${posInputs('xpChest', c.xpChest)}
       \${num('maxDistance', c.maxDistance, 'Skip blocks further than (blocks)')}
     </div>
@@ -135,7 +140,7 @@ function renderDetail () {
       <label>Travel</label><select data-key="travelMode">
         \${[['auto', 'Auto: hover with elytra, walk without'], ['walk', 'Walk'], ['hover', 'Elytra hover']].map(([v, t]) => \`<option value="\${v}" \${(c.travelMode || 'auto') === v ? 'selected' : ''}>\${t}</option>\`).join('')}
       </select>
-      \${chk('startAtChest', c.startAtChest, 'Go to the supply chest first')}
+      \${chk('startAtChest', c.startAtChest, 'Fetch blocks before starting')}
       \${chk('takeEverything', c.takeEverything, 'Take everything out of each shulker')}
       \${chk('airPlace', c.airPlace, 'Air place (for floating builds)')}
       \${chk('openVerifyLinkInBrowser', c.openVerifyLinkInBrowser, 'Open 6b6t verify links in my browser')}
@@ -151,6 +156,9 @@ function renderDetail () {
         \${num('mendBelow', c.mendBelow, 'Mend elytra below durability')}
         \${num('foodReserve', c.foodReserve, 'Food to carry')}
         \${num('spareElytras', c.spareElytras, 'Spare elytras')}
+        \${num('stashRescanMinutes', c.stashRescanMinutes, 'Rescan the stash for new containers every (min)')}
+        \${num('stashMaxStops', c.stashMaxStops, 'Max containers to visit per refill')}
+        \${num('stashClickDelayMs', c.stashClickDelayMs, 'Delay between stash clicks (ms)')}
         \${num('skipStuckMinutes', c.skipStuckMinutes, 'Retry skipped blocks after (min)')}
         \${num('reconnectSeconds', c.reconnectSeconds, 'Reconnect after (s)')}
         \${num('portalWalks', c.portalWalks, 'Spawn portals to walk through')}

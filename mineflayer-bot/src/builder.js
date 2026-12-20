@@ -1,6 +1,7 @@
 // The building logic: bottom-up, uses everything it carries, refills from shulkers in a chest.
 const { Vec3 } = require('vec3')
 const { sleep } = require('./hover')
+const { Stash } = require('./stash')
 
 const CLICKABLE = /chest|barrel|shulker_box|crafting_table|furnace|smoker|anvil|loom|cartography|grindstone|stonecutter|smithing|enchanting|brewing|hopper|dispenser|dropper|door|trapdoor|fence_gate|button|lever|bed$|note_block|repeater|comparator|daylight|bell|lectern|beacon|jukebox|sign|cake|crafter|decorated_pot|chiseled_bookshelf|composter|respawn_anchor/
 const FACE_SAME_AS_PLAYER = /stairs|door|fence_gate|_bed$/
@@ -44,6 +45,7 @@ class Builder {
     this.running = false
     this.chestTried = new Set()
     this.idlePasses = 0
+    this.stash = new Stash(this)
   }
 
   attach (bot, hover, walking = false) {
@@ -409,9 +411,8 @@ class Builder {
     }
   }
 
-  findBoxSpot () {
+  findBoxSpot (c = this.chestPos()) {
     const bot = this.bot
-    const c = this.chestPos()
     const eye = bot.entity.position.offset(0, bot.entity.eyeHeight, 0)
     let best = null; let bestD = Infinity
     for (let dx = -3; dx <= 3; dx++) {
@@ -433,6 +434,7 @@ class Builder {
   }
 
   async refill () {
+    if (this.cfg.refillMode === 'stash') return this.stash.refill()
     const bot = this.bot
     const c = this.chestPos()
     if (c.x === 0 && c.y === 0 && c.z === 0) throw new Error('supplyChest is not set in config.json')

@@ -25,7 +25,13 @@ const DEFAULTS = {
   origin: { x: 0, y: 0, z: 0 },
   rotation: 0,
   mirror: 'none',
+  refillMode: 'chest', // chest = shulkers in one supply chest, stash = search every container around stashCenter
   supplyChest: { x: 0, y: 0, z: 0 },
+  stashCenter: { x: 0, y: 0, z: 0 },
+  stashRadius: 16,
+  stashRescanMinutes: 10,
+  stashMaxStops: 25,
+  stashClickDelayMs: 150,
   xpChest: { x: 0, y: 0, z: 0 },
   xpRefillBelow: 16,
   maxDistance: 1000,

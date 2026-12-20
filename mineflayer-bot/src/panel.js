@@ -15,6 +15,7 @@ if (process.argv.includes('--selftest')) {
   require('./schematic')
   require('./runner')
   require('./walker')
+  require('./stash')
   require('./ui')
   console.log('selftest ok')
   process.exit(0)
@@ -141,9 +142,9 @@ function readBody (req, limit = 200 * 1024 * 1024) {
 
 const NUM = new Set(['port', 'portalWalks', 'portalWalkSeconds', 'rotation', 'xpRefillBelow', 'maxDistance', 'reach', 'placeDelayMs',
   'hoverSpeed', 'hoverVerticalSpeed', 'keepFreeSlots', 'xpReserve', 'foodReserve', 'spareElytras', 'eatBelow', 'mendBelow', 'mendTo',
-  'stuckSeconds', 'skipStuckMinutes', 'reconnectSeconds'])
+  'stuckSeconds', 'skipStuckMinutes', 'reconnectSeconds', 'stashRadius', 'stashRescanMinutes', 'stashMaxStops', 'stashClickDelayMs'])
 const BOOL = new Set(['startAtChest', 'airPlace', 'strictStates', 'takeEverything', 'openVerifyLinkInBrowser'])
-const POS = new Set(['origin', 'supplyChest', 'xpChest'])
+const POS = new Set(['origin', 'supplyChest', 'xpChest', 'stashCenter'])
 
 function cleanConfig (body) {
   const out = {}
