@@ -22,7 +22,7 @@ jobs:
         run: |
           npm install --omit=dev
           if ($LASTEXITCODE) { exit 1 }
-          npx --yes @yao-pkg/pkg . --output dist/Sky-Builder-Panel.exe --compress GZip
+          npx --yes @yao-pkg/pkg . --output dist/Sky-Builder-Panel.exe --compress GZip --options max-old-space-size=6144
           if ($LASTEXITCODE) { exit 1 }
       - name: Check the exe starts
         working-directory: mineflayer-bot
@@ -34,6 +34,7 @@ jobs:
           New-Item -ItemType Directory -Force pack/schematics | Out-Null
           Copy-Item dist/Sky-Builder-Panel.exe pack/
           Copy-Item README.md pack/
+          Copy-Item start-vps-mode.bat pack/
           Copy-Item schematics/PUT_SCHEMATIC_HERE.txt pack/schematics/
           Compress-Archive -Path pack/* -DestinationPath Sky-Builder-Panel-exe.zip -Force
       - uses: softprops/action-gh-release@v2
@@ -43,3 +44,29 @@ jobs:
           name: Sky Builder Panel (exe)
           prerelease: true
           files: mineflayer-bot/Sky-Builder-Panel-exe.zip
+
+  linux:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build Linux binary (for a VPS)
+        working-directory: mineflayer-bot
+        run: |
+          npm install --omit=dev
+          npx --yes @yao-pkg/pkg . --targets node22-linux-x64 --output dist/sky-builder-panel-linux-x64 --compress GZip --options max-old-space-size=6144
+          ./dist/sky-builder-panel-linux-x64 --selftest
+      - uses: softprops/action-gh-release@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          tag_name: builder-bot
+          name: Sky Builder Panel (exe)
+          prerelease: true
+          files: |
+            mineflayer-bot/dist/sky-builder-panel-linux-x64
+            mineflayer-bot/install-vps.sh

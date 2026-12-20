@@ -197,7 +197,32 @@ class Builder {
    * Next block to go to: lowest unfinished block we have the item for and that has something
    * next to it. Also collects which items ran out.
    */
+  /** Which bot's strip a block is in (strips are stripWidth blocks wide along X, or Z if the build is deeper than wide). */
+  stripOf (b) {
+    const w = Math.max(1, this.cfg.stripWidth || 8)
+    if (this.alongZ === undefined) {
+      let minX = Infinity; let maxX = -Infinity; let minZ = Infinity; let maxZ = -Infinity
+      for (const k of this.blocks) { minX = Math.min(minX, k.x); maxX = Math.max(maxX, k.x); minZ = Math.min(minZ, k.z); maxZ = Math.max(maxZ, k.z) }
+      this.alongZ = (maxZ - minZ) > (maxX - minX)
+      this.stripBase = this.alongZ ? minZ : minX
+    }
+    return Math.floor(((this.alongZ ? b.z : b.x) - this.stripBase) / w)
+  }
+
   pickTarget () {
+    const t = this.team ? this.team() : { i: 0, n: 1 }
+    if (t.n > 1) {
+      // Own strips first; when they're done (or blocked), help anywhere
+      const own = this.pickTargetIn((b) => this.stripOf(b) % t.n === t.i)
+      if (own.i >= 0) return own
+      const any = this.pickTargetIn(null)
+      for (const m of own.missing) any.missing.add(m)
+      return any
+    }
+    return this.pickTargetIn(null)
+  }
+
+  pickTargetIn (filter) {
     const bot = this.bot
     const now = Date.now()
     const have = new Map()
@@ -211,6 +236,7 @@ class Builder {
       if (firstUndone < 0) firstUndone = i
       if (this.skipUntil[i] > now) continue
       const b = this.blocks[i]
+      if (filter && !filter(b)) continue
       // Too far away: skip it
       const dx = this.base.x + b.x - me.x; const dy = this.base.y + b.y - me.y; const dz = this.base.z + b.z - me.z
       if (dx * dx + dy * dy + dz * dz > maxD2) { far++; continue }
@@ -523,6 +549,37 @@ class Builder {
     await this.depositShulkers(win)
     win.close()
     if (took === 0 && this.chestTried.size > 50) throw new Error('none of the shulkers have anything the build uses')
+  }
+
+  /** Get an elytra (plus spares) from the stash or the supply chest. True if it has one afterwards. */
+  async grabElytra () {
+    const has = () => this.count('elytra') > 0 || this.elytraLeft() > 0
+    const n = this.cfg.spareElytras + 1
+    if (this.cfg.refillMode === 'stash') {
+      await this.stash.refill(new Map([['elytra', n]]))
+    } else {
+      const c = this.chestPos()
+      if (c.x === 0 && c.y === 0 && c.z === 0) return has()
+      await this.hover.flyTo(c.offset(0.5, 1.6, 0.5), 1.0)
+      this.hover.hold()
+      const win = await this.openChest()
+      let took = 0
+      for (const it of win.containerItems()) {
+        if (took >= n) break
+        if (it.name !== 'elytra') continue
+        await this.bot.clickWindow(it.slot, 0, 1)
+        took++
+        await sleep(150)
+      }
+      win.close()
+    }
+    if (has()) {
+      const best = this.bot.inventory.items().filter(i => i.name === 'elytra').sort((a, b) => (a.durabilityUsed || 0) - (b.durabilityUsed || 0))[0]
+      if (best && this.elytraLeft() === 0) await this.bot.equip(best, 'torso')
+      this.log('Got an elytra.')
+      return true
+    }
+    return false
   }
 
   // ------------------------------------------------------------ main loop

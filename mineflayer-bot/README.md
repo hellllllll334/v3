@@ -13,6 +13,28 @@ Run as many builder bots as you like from one page in your browser. Each bot log
 
 Add one bot per account. Several bots can build the same schematic together: give them the same schematic and origin.
 
+## Run it on a VPS (keeps going with your PC off)
+On a Linux VPS (Ubuntu/Debian), log in as root and run:
+```
+curl -fsSL https://github.com/hellllllll334/v3/releases/download/builder-bot/install-vps.sh | bash
+```
+It installs the panel as a service (starts on boot, restarts if it crashes) and prints the address and a password. Open `https://YOUR-VPS-IP:4040` on your PC or phone and log in. The browser warns about the certificate the first time because it's self-made: choose Advanced, then Continue. Run the same command again to update. New password: `sky-builder-panel-password`. Logs: `journalctl -u sky-builder-panel -f`.
+
+Windows VPS: unzip there and run `start-vps-mode.bat`.
+
+To move your bots over: on your PC panel click **Export**, then on the VPS panel click **Import** and pick that file. It copies the bots, their logins and your schematics. The export file has the bot logins in it, so keep it private.
+
+On the VPS, bots that were running start again by themselves after a restart or reboot.
+
+## Many bots (like 19)
+- **Start all** starts every bot 10 seconds apart so 6b6t doesn't throttle the joins. **Stop all** stops them all.
+- Bots on the same schematic and origin split the build into strips (8 blocks wide) and each takes its own, then helps the others when its strips are done.
+- Give each bot its own **proxy**: 6b6t limits how many accounts can join from one IP. **Proxies…** pastes a list and gives one to each bot that has none. **Test** checks a bot's proxy.
+- RAM: roughly 1 GB per 5 bots, so 19 bots want a VPS with 4 GB or more. Lower **View distance** in More settings if it runs out.
+
+## Proxies
+Per bot: `socks5://user:pass@host:port`, `socks4://host:port`, `http://user:pass@host:port`, or `host:port:user:pass` (SOCKS5). Empty = the machine's own IP.
+
 ## Auto stash mode
 Set **Refill from** to *Auto stash* and fill in **Stash center** (a block in the middle of your stash) and **Stash radius** (default 16, max 64). The bot then:
 - finds every chest, trapped chest, barrel and placed shulker box in that area (it never takes from the build itself),
@@ -23,7 +45,9 @@ Set **Refill from** to *Auto stash* and fill in **Stash center** (a block in the
 It looks for new containers every 10 minutes (setting). If the stash runs out of a block it says so in the log, builds what it can and checks again every minute. Chests need air above them to open, and there must be a free floor spot next to a chest to put a shulker down.
 
 ## Travel
-**Travel** setting: *Auto* (default) hovers with an elytra if the bot has one and walks if it doesn't; or force *Walk* / *Elytra hover*. Walking uses pathfinding that never digs, never pillars and never drops more than 2 blocks.
+**Travel** setting: *Auto* (default) elytra flies. A bot with no elytra walks to the supply chest or stash, takes one (plus spares) and then flies. *Elytra fly only* never walks; *Walk* never flies. Walking uses pathfinding that never digs, never pillars and never drops more than 2 blocks.
+
+Long trips (over 16 blocks) are flown at **Elytra fly speed** (default 2 blocks/tick, 40 blocks/s), about 10 blocks above the destination, then it slows to hover speed to build. If 6b6t pulls the bot back it flies slower for a while and speeds up again on its own. It waits for chunks to load instead of flying blind.
 
 ## What each bot needs
 - For hovering: an elytra (worn or in its inventory) and ideally a spare. Walking needs no elytra. Hovering wears the elytra down, so keep XP bottles in the XP chest or supply chest; it mends itself.

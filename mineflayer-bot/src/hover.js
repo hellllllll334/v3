@@ -14,9 +14,21 @@ class Hover {
     this.active = false
     this.pos = null // where we put the bot last tick
     this.target = null
+    this.speedScale = 1 // drops when the server pulls us back while cruising, comes back slowly
+    this.cruising = false
+    this.lastSlowLog = 0
     bot.on('physicsTick', () => this._tick())
-    // Server pulled us back (rubberband / teleport): continue from there
-    bot.on('forcedMove', () => { if (this.pos) this.pos = bot.entity.position.clone() })
+    // Server pulled us back (rubberband / teleport): continue from there, and cruise slower for a bit
+    bot.on('forcedMove', () => {
+      if (this.pos) this.pos = bot.entity.position.clone()
+      if (this.cruising) {
+        this.speedScale = Math.max(0.25, this.speedScale * 0.6)
+        if (Date.now() - this.lastSlowLog > 15000) {
+          this.lastSlowLog = Date.now()
+          this.log(`Server pulled the bot back, flying at ${Math.round(this.cfg.flySpeed * this.speedScale * 20)} blocks/s for a bit.`)
+        }
+      }
+    })
   }
 
   get flying () { return !!this.bot.entity.elytraFlying }
@@ -42,13 +54,23 @@ class Hover {
     const tgt = this.target || cur
     const dx = tgt.x - cur.x; const dz = tgt.z - cur.z
     const horiz = Math.sqrt(dx * dx + dz * dz)
-    // Far away: travel a few blocks higher so it comes in from above, not through the build
-    const wantY = tgt.y + (horiz > 4 ? Math.min(horiz, 6) : 0)
-    const hs = Math.min(horiz, this.cfg.hoverSpeed)
-    const vs = this.cfg.hoverVerticalSpeed
-    const sx = horiz > 1e-6 ? dx / horiz * hs : 0
-    const sz = horiz > 1e-6 ? dz / horiz * hs : 0
+    this.speedScale = Math.min(1, this.speedScale + 0.0006)
+    // Long trip: elytra fly at cruise speed and height, then slow to hover speed for the last blocks
+    const cruiseFrom = Math.max(8, this.cfg.cruiseFrom || 16)
+    this.cruising = this.cfg.flySpeed > this.cfg.hoverSpeed && horiz > cruiseFrom
+    const wantY = this.cruising
+      ? Math.max(tgt.y + this.cfg.flyHeight, Math.min(cur.y, tgt.y + 40)) // don't dive into hills on the way
+      : tgt.y + (horiz > 4 ? Math.min(horiz, 6) : 0) // come in from above, not through the build
+    const speed = this.cruising
+      ? Math.max(this.cfg.hoverSpeed, this.cfg.flySpeed * this.speedScale)
+      : this.cfg.hoverSpeed
+    const hs = Math.min(horiz, speed)
+    const vs = this.cruising ? Math.max(this.cfg.hoverVerticalSpeed, 0.9) : this.cfg.hoverVerticalSpeed
+    let sx = horiz > 1e-6 ? dx / horiz * hs : 0
+    let sz = horiz > 1e-6 ? dz / horiz * hs : 0
     const sy = Math.max(-vs, Math.min(vs, wantY - cur.y))
+    // Chunks ahead not loaded yet: wait for them instead of flying blind
+    if (this.cruising && !bot.blockAt(new Vec3(cur.x + sx * 8, cur.y, cur.z + sz * 8))) { sx = 0; sz = 0 }
 
     let next = new Vec3(cur.x + sx, cur.y + sy, cur.z + sz)
     if (!this._free(next.x, next.y, next.z)) {

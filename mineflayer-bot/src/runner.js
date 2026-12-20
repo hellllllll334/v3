@@ -9,6 +9,7 @@ const { loadSchematic } = require('./schematic')
 const { Hover, sleep } = require('./hover')
 const { Builder } = require('./builder')
 const { Walker } = require('./walker')
+const { proxyOptions, parseProxy } = require('./proxy')
 
 const VERIFY_URL = /https:\/\/verify\.(?:6b6t\.org|enderdash\.com)\/[A-Za-z0-9_-]+\/?/
 
@@ -19,6 +20,7 @@ const DEFAULTS = {
   version: '1.21.11',
   username: '',
   password: '',
+  proxy: '', // socks5://user:pass@host:port, http://host:port or host:port:user:pass; empty = no proxy
   portalWalks: 2,
   portalWalkSeconds: 12,
   schematic: '',
@@ -35,13 +37,17 @@ const DEFAULTS = {
   xpChest: { x: 0, y: 0, z: 0 },
   xpRefillBelow: 16,
   maxDistance: 1000,
+  stripWidth: 8, // bots on the same build each take strips this wide
   startAtChest: true,
   reach: 4.5,
   placeDelayMs: 80,
   airPlace: false,
   strictStates: false,
-  travelMode: 'auto', // auto = hover if the bot has an elytra, otherwise walk
+  travelMode: 'auto', // auto = elytra fly; with no elytra it walks to the supply chest / stash to get one
   hoverSpeed: 0.8,
+  flySpeed: 2.0, // elytra fly speed for long trips (blocks/tick, 2.0 = 40 blocks/s)
+  flyHeight: 10, // how high above the destination it cruises
+  cruiseFrom: 16, // use flySpeed when further than this
   hoverVerticalSpeed: 0.5,
   keepFreeSlots: 2,
   takeEverything: true,
@@ -54,6 +60,7 @@ const DEFAULTS = {
   stuckSeconds: 15,
   skipStuckMinutes: 5,
   reconnectSeconds: 20,
+  viewDistance: 6, // chunks the bot loads around itself (lower = less RAM, handy with many bots)
   openVerifyLinkInBrowser: true
 }
 
@@ -125,6 +132,20 @@ class BotRunner extends EventEmitter {
       verifyUrl: this.verifyUrl,
       lastLine: this.lineNo
     }
+  }
+
+  /**
+   * Bots running the same schematic at the same origin share the work: each one gets its own
+   * strips of the build (and helps the others once its strips are done). Returns {i, n}.
+   */
+  team () {
+    const peers = BotRunner.all ? BotRunner.all() : [this]
+    const o = this.cfg.origin
+    const same = peers.filter(r => r.wanted && r.cfg.schematic === this.cfg.schematic &&
+      r.cfg.origin.x === o.x && r.cfg.origin.y === o.y && r.cfg.origin.z === o.z)
+      .sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }))
+    const i = same.indexOf(this)
+    return i < 0 ? { i: 0, n: 1 } : { i, n: same.length }
   }
 
   start () {
@@ -252,17 +273,30 @@ class BotRunner extends EventEmitter {
     }
     const hasElytra = bot.inventory.items().concat(bot.inventory.slots[bot.getEquipmentDestSlot('torso')] || [])
       .some(i => i && i.name === 'elytra')
-    const mode = this.cfg.travelMode === 'walk' || this.cfg.travelMode === 'hover' ? this.cfg.travelMode : (hasElytra ? 'hover' : 'walk')
+    let mode = this.cfg.travelMode === 'walk' || this.cfg.travelMode === 'hover' ? this.cfg.travelMode : (hasElytra ? 'hover' : 'walk')
+    // Auto with no elytra: walk to the chest / stash, grab one, then fly
+    if (this.cfg.travelMode !== 'walk' && !hasElytra) {
+      const walker = bot._skyWalker || (bot._skyWalker = new Walker(bot, this.cfg, (m) => this.log(m)))
+      walker.cfg = this.cfg
+      this.builder.attach(bot, walker, true)
+      this.log('No elytra: walking to get one...')
+      try {
+        if (await this.builder.grabElytra()) mode = 'hover'
+        else this.log(this.cfg.travelMode === 'hover' ? 'Found no elytra; it will wait for one.' : 'Found no elytra, so it will walk.')
+      } catch (e) { this.log(`Getting an elytra: ${e.message}`) }
+      walker.hold()
+    }
     let hover
     if (mode === 'walk') {
       hover = bot._skyWalker || (bot._skyWalker = new Walker(bot, this.cfg, (m) => this.log(m)))
       this.log('Travel: walking.')
     } else {
       hover = bot._skyHover || (bot._skyHover = new Hover(bot, this.cfg, (m) => this.log(m)))
-      this.log('Travel: elytra hover.')
+      this.log(`Travel: elytra fly (${Math.round(this.cfg.flySpeed * 20)} blocks/s on long trips, hovers to build).`)
     }
     hover.cfg = this.cfg
     this.builder.attach(bot, hover, mode === 'walk')
+    this.builder.team = () => this.team()
     try {
       await this.builder.run()
       if (this.builder.phase.startsWith('finished')) {
@@ -281,14 +315,26 @@ class BotRunner extends EventEmitter {
     if (!this.wanted) return
     this.verifyUrl = null
     this.status = 'connecting'
-    this.log(`Connecting to ${this.cfg.host} as ${this.cfg.username}...`)
+    let viaProxy = {}
+    try {
+      viaProxy = proxyOptions(this.cfg.proxy, this.cfg.host, this.cfg.port)
+    } catch (e) {
+      this.log(`Proxy: ${e.message}`)
+      this.wanted = false
+      this.status = 'bad proxy'
+      return
+    }
+    const p = this.cfg.proxy ? parseProxy(this.cfg.proxy) : null
+    this.log(`Connecting to ${this.cfg.host} as ${this.cfg.username}${p ? ` through proxy ${p.host}:${p.port}` : ''}...`)
     const bot = mineflayer.createBot({
+      ...viaProxy,
       host: this.cfg.host,
       port: this.cfg.port,
       username: this.cfg.username,
       auth: 'offline', // cracked account: logs in with /login
       version: this.cfg.version,
-      checkTimeoutInterval: 60000
+      checkTimeoutInterval: 60000,
+      viewDistance: Math.max(2, Math.min(12, this.cfg.viewDistance)) // fewer chunks = less memory per bot
     })
     this.bot = bot
 
@@ -318,7 +364,8 @@ class BotRunner extends EventEmitter {
       if (bot !== this.bot) return
       if (this.builder) this.builder.stop()
       if (!this.wanted) { if (this.status !== 'finished') this.status = 'stopped'; return }
-      const wait = this.verifyUrl ? 60 : this.cfg.reconnectSeconds
+      // A random extra wait so lots of bots don't all rejoin in the same second
+      const wait = this.verifyUrl ? 60 : this.cfg.reconnectSeconds + Math.floor(Math.random() * 20)
       this.status = this.verifyUrl ? 'verify needed' : 'reconnecting'
       this.log(`Disconnected. Reconnecting in ${wait}s...`)
       setTimeout(() => { if (this.wanted && bot === this.bot) this.connect() }, wait * 1000)

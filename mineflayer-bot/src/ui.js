@@ -10,7 +10,7 @@ const PAGE = `<!DOCTYPE html>
           --pink:#ff5fae; --pink2:#ff8cc6; --green:#3ecf8e; --red:#ef5b67; --yellow:#f2b84b; }
   * { box-sizing: border-box }
   body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 "Segoe UI", system-ui, sans-serif }
-  header { display:flex; align-items:center; gap:12px; padding:14px 20px; border-bottom:1px solid var(--line) }
+  header { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; padding:14px 20px; border-bottom:1px solid var(--line) }
   header h1 { margin:0; font-size:19px; color:var(--pink); letter-spacing:.3px }
   header .sub { color:var(--muted); font-size:12px }
   main { display:grid; grid-template-columns: 330px 1fr; gap:16px; padding:16px 20px; height:calc(100vh - 62px) }
@@ -50,8 +50,15 @@ const PAGE = `<!DOCTYPE html>
 <body>
 <header>
   <h1>Sky Builder Panel</h1>
-  <span class="sub">Builder bots for 6b6t &middot; keep the black window open while bots run</span>
+  <span class="sub" id="subline">Builder bots for 6b6t</span>
   <span class="grow"></span>
+  <span class="muted" id="countLine"></span>
+  <button class="go" onclick="startAll()">Start all</button>
+  <button class="stop" onclick="stopAll()">Stop all</button>
+  <button onclick="exportBots()" title="Download your bots and schematics to copy them to another panel (like your VPS)">Export</button>
+  <button onclick="importBots()" title="Load bots exported from another panel">Import</button>
+  <button onclick="fillProxies()">Proxies…</button>
+  <button id="logoutBtn" style="display:none" onclick="logout()">Log out</button>
   <button class="go" onclick="addBot()">+ Add bot</button>
 </header>
 <main>
@@ -65,6 +72,7 @@ let sel = null, lastLine = 0, formFor = null
 
 async function api (method, url, body, raw) {
   const r = await fetch(url, { method, headers: raw ? { 'X-Sky-Panel': '1' } : H, body: raw ? body : body ? JSON.stringify(body) : undefined })
+  if (r.status === 401) { location.reload(); throw new Error('logged out') }
   const j = await r.json().catch(() => ({}))
   if (!r.ok) { alert(j.error || 'Something went wrong'); throw new Error(j.error) }
   return j
@@ -121,6 +129,9 @@ function renderDetail () {
       <label>Minecraft username (cracked)</label><input data-key="username" value="\${esc(c.username)}">
       <label>Password for /login</label><input type="password" data-key="password" value="\${esc(c.password)}">
       <label>Server</label><input data-key="host" value="\${esc(c.host)}">
+      <label>Proxy (empty = this machine's IP)</label>
+      <div class="row"><input data-key="proxy" class="grow" value="\${esc(c.proxy)}" placeholder="socks5://user:pass@host:port"><button class="small" onclick="testProxy()">Test</button></div>
+      <div class="muted" id="proxyNote">Also works: http://host:port or host:port:user:pass</div>
       <h2 style="margin-top:14px">Build</h2>
       <label>Schematic (.schem / .schm / .litematic / .nbt)</label>
       <div class="row"><select data-key="schematic" class="grow">\${schemOpts}</select>
@@ -138,17 +149,22 @@ function renderDetail () {
     <div class="card">
       <h2>Behaviour</h2>
       <label>Travel</label><select data-key="travelMode">
-        \${[['auto', 'Auto: hover with elytra, walk without'], ['walk', 'Walk'], ['hover', 'Elytra hover']].map(([v, t]) => \`<option value="\${v}" \${(c.travelMode || 'auto') === v ? 'selected' : ''}>\${t}</option>\`).join('')}
+        \${[['auto', 'Auto: elytra fly (walks to get an elytra if it has none)'], ['hover', 'Elytra fly only'], ['walk', 'Walk']].map(([v, t]) => \`<option value="\${v}" \${(c.travelMode || 'auto') === v ? 'selected' : ''}>\${t}</option>\`).join('')}
       </select>
       \${chk('startAtChest', c.startAtChest, 'Fetch blocks before starting')}
       \${chk('takeEverything', c.takeEverything, 'Take everything out of each shulker')}
       \${chk('airPlace', c.airPlace, 'Air place (for floating builds)')}
       \${chk('openVerifyLinkInBrowser', c.openVerifyLinkInBrowser, 'Open 6b6t verify links in my browser')}
-      \${num('hoverSpeed', c.hoverSpeed, 'Hover speed (blocks/tick, lower if 6b6t pulls it back)')}
+      \${num('flySpeed', c.flySpeed, 'Elytra fly speed on long trips (blocks/tick, 2 = 40 blocks/s)')}
+      \${num('hoverSpeed', c.hoverSpeed, 'Hover speed while building (blocks/tick)')}
       \${num('placeDelayMs', c.placeDelayMs, 'Delay between placements (ms)')}
       \${num('stuckSeconds', c.stuckSeconds, 'Skip a block after being stuck this long (s)')}
       <details><summary>More settings</summary>
         \${num('hoverVerticalSpeed', c.hoverVerticalSpeed, 'Hover up/down speed')}
+        \${num('flyHeight', c.flyHeight, 'Elytra fly height above the destination')}
+        \${num('cruiseFrom', c.cruiseFrom, 'Use fly speed when further than (blocks)')}
+        \${num('viewDistance', c.viewDistance, 'View distance in chunks (lower = less RAM per bot)')}
+        \${num('stripWidth', c.stripWidth, 'Strip width when bots share a build')}
         \${num('reach', c.reach, 'Reach')}
         \${num('keepFreeSlots', c.keepFreeSlots, 'Keep free inventory slots')}
         \${num('xpReserve', c.xpReserve, 'XP bottles to carry')}
@@ -209,6 +225,48 @@ document.addEventListener('input', (e) => {
   }, 800)
 })
 document.addEventListener('change', (e) => { if (e.target.closest('#detail') && e.target.type !== 'text') e.target.dispatchEvent(new Event('input', { bubbles: true })) })
+async function startAll () {
+  if (sel && formFor === sel) await api('PUT', '/api/bots/' + sel, readForm())
+  const j = await api('POST', '/api/startall')
+  alert('Starting ' + j.starting + ' bots, 10 seconds apart (about ' + Math.ceil(j.seconds / 60) + ' min until they are all in).')
+  await refresh()
+}
+async function stopAll () { if (confirm('Stop every bot?')) { await api('POST', '/api/stopall'); await refresh() } }
+async function exportBots () {
+  if (!confirm('The file has your bot logins in it. Keep it private. Download it?')) return
+  const r = await fetch('/api/export', { headers: H })
+  const blob = await r.blob()
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'sky-builder-bots.json'; a.click()
+}
+function importBots () {
+  const f = document.createElement('input'); f.type = 'file'; f.accept = '.json'
+  f.onchange = async () => {
+    const file = f.files[0]; if (!file) return
+    const j = await api('POST', '/api/import', await file.arrayBuffer(), true)
+    formFor = null; await refresh()
+    alert('Imported ' + j.bots + ' bots and ' + j.schematics + ' schematics.')
+  }
+  f.click()
+}
+async function logout () { await api('POST', '/logout'); location.reload() }
+async function testProxy () {
+  await api('PUT', '/api/bots/' + sel, readForm())
+  const n = document.getElementById('proxyNote'); n.textContent = 'Testing…'
+  const j = await api('POST', '/api/bots/' + sel + '/testproxy')
+  n.textContent = 'Proxy ' + j.msg; n.style.color = j.ok ? 'var(--green)' : 'var(--red)'
+}
+async function fillProxies () {
+  const text = prompt('Paste your proxies (one per line or separated by spaces). Bots with no proxy get one each, in order.')
+  if (!text) return
+  const list = text.split(/[\\s,]+/).filter(Boolean)
+  let k = 0
+  for (const b of state.bots) {
+    if (b.cfg.proxy || k >= list.length) continue
+    await api('PUT', '/api/bots/' + b.id, { proxy: list[k++] })
+  }
+  formFor = null; await refresh()
+  alert('Gave ' + k + ' bots a proxy.' + (k < list.length ? ' ' + (list.length - k) + ' proxies left over.' : ''))
+}
 async function delBot () {
   if (!confirm('Delete this bot? (its settings are removed, the account is not touched)')) return
   await api('DELETE', '/api/bots/' + sel); sel = null; formFor = null; await refresh()
@@ -257,9 +315,15 @@ async function pullLog () {
 }
 
 async function refresh () {
-  const j = await fetch('/api/state').then(r => r.json()).catch(() => null)
-  if (!j) return
+  const r = await fetch('/api/state').catch(() => null)
+  if (!r) return
+  if (r.status === 401) { location.reload(); return }
+  const j = await r.json().catch(() => null)
+  if (!j || !Array.isArray(j.bots)) return
   state = j
+  document.getElementById('logoutBtn').style.display = state.vps ? '' : 'none'
+  const on = state.bots.filter(b => b.running).length
+  document.getElementById('countLine').textContent = on + ' / ' + state.bots.length + ' bots running'
   if (!sel && state.bots.length) sel = state.bots[0].id
   renderList(); renderDetail(); pullLog()
 }

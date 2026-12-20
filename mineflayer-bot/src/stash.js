@@ -48,8 +48,15 @@ class Stash {
     const want = new Map()
     const have = new Map()
     let slots = 0
-    for (let i = b.firstUndone; i < b.blocks.length && slots < slotsFree; i++) {
-      if (b.done[i]) continue
+    // With a team, fetch for this bot's own strips first
+    const t = b.team ? b.team() : { i: 0, n: 1 }
+    const order = []
+    if (t.n > 1) {
+      for (let i = b.firstUndone; i < b.blocks.length; i++) if (!b.done[i] && b.stripOf(b.blocks[i]) % t.n === t.i) order.push(i)
+    }
+    for (let i = b.firstUndone; i < b.blocks.length; i++) if (!b.done[i] && (t.n <= 1 || b.stripOf(b.blocks[i]) % t.n !== t.i)) order.push(i)
+    for (const i of order) {
+      if (slots >= slotsFree) break
       const item = b.blocks[i].item
       if (!have.has(item)) have.set(item, b.count(item))
       if (have.get(item) > 0) { have.set(item, have.get(item) - 1); continue } // already carrying it
@@ -326,7 +333,7 @@ class Stash {
   }
 
   // ------------------------------------------------------------ main entry
-  async refill () {
+  async refill (only = null) {
     const bot = this.bot
     const c = this.center()
     if (c.x === 0 && c.y === 0 && c.z === 0) throw new Error('Stash center is not set')
@@ -336,7 +343,7 @@ class Stash {
       for (const e of this.containers.values()) e.blocked = false
     }
 
-    const want = this.needs()
+    const want = only || this.needs()
     if (!this.stillWanted(want)) return
     const list = [...want].filter(([, n]) => n > 0).slice(0, 6).map(([k, n]) => `${n} ${k}`).join(', ')
     this.log(`Fetching from the stash: ${list}${want.size > 6 ? '...' : ''}`)
@@ -361,7 +368,7 @@ class Stash {
     }
 
     // Upkeep extras are optional; only complain about build blocks
-    const short = [...want].filter(([name, n]) => n > 0 && this.b.buildItems.has(name))
+    const short = [...want].filter(([name, n]) => n > 0 && (only || this.b.buildItems.has(name)))
     if (took === 0) {
       const names = short.map(([n]) => n).slice(0, 6).join(', ')
       throw new Error(`the stash has none of: ${names || 'what the build needs'}`)
