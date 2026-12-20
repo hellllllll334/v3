@@ -11,6 +11,20 @@ const { Builder } = require('./builder')
 const { Walker } = require('./walker')
 const { proxyOptions, parseProxy } = require('./proxy')
 
+// One copy of each schematic shared by every bot building it (big builds use a lot of memory)
+const schemCache = new Map()
+function loadShared (file, registry, opts) {
+  const st = fs.statSync(file)
+  const k = `${file}|${st.mtimeMs}|${opts.rotation}|${opts.mirror}`
+  if (!schemCache.has(k)) {
+    for (const old of [...schemCache.keys()]) if (old.startsWith(file + '|')) schemCache.delete(old) // file changed
+    const p = loadSchematic(file, registry, opts)
+    p.catch(() => schemCache.delete(k))
+    schemCache.set(k, p)
+  }
+  return schemCache.get(k)
+}
+
 const VERIFY_URL = /https:\/\/verify\.(?:6b6t\.org|enderdash\.com)\/[A-Za-z0-9_-]+\/?/
 
 const DEFAULTS = {
@@ -264,7 +278,7 @@ class BotRunner extends EventEmitter {
       const file = path.isAbsolute(this.cfg.schematic) ? this.cfg.schematic : path.join(this.root, 'schematics', this.cfg.schematic)
       if (!fs.existsSync(file)) throw new Error(`schematic not found: ${file}`)
       this.log(`Loading ${path.basename(file)}...`)
-      const schem = await loadSchematic(file, bot.registry, { rotation: this.cfg.rotation, mirror: this.cfg.mirror })
+      const schem = await loadShared(file, bot.registry, { rotation: this.cfg.rotation, mirror: this.cfg.mirror })
       this.log(`Loaded "${schem.name}": ${schem.blocks.length} blocks, ${schem.maxY + 1} tall.`)
       if (schem.unknown.length) this.log(`Skipping blocks with no item: ${schem.unknown.slice(0, 8).join(', ')}`)
       this.builder = new Builder(schem, this.cfg, (m) => this.log(m))

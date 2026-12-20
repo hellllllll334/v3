@@ -7,11 +7,20 @@ const CLICKABLE = /chest|barrel|shulker_box|crafting_table|furnace|smoker|anvil|
 const FACE_SAME_AS_PLAYER = /stairs|door|fence_gate|_bed$/
 const DIRS = [new Vec3(0, -1, 0), new Vec3(0, 1, 0), new Vec3(0, 0, -1), new Vec3(0, 0, 1), new Vec3(-1, 0, 0), new Vec3(1, 0, 0)]
 
+const DIRV = { north: new Vec3(0, 0, -1), south: new Vec3(0, 0, 1), west: new Vec3(-1, 0, 0), east: new Vec3(1, 0, 0), up: new Vec3(0, 1, 0), down: new Vec3(0, -1, 0) }
+const CW = { north: 'east', east: 'south', south: 'west', west: 'north' }
+const CCW = { north: 'west', west: 'south', south: 'east', east: 'north' }
+const IS_CHEST = /^(chest|trapped_chest)$/
+// Hung on the block behind them (their 'facing' points away from that block)
+const WALL_HUNG = /^(ladder|wall_torch|soul_wall_torch|redstone_wall_torch|tripwire_hook|[a-z_]+_wall_sign|[a-z_]+_wall_banner|[a-z_]+_wall_hanging_sign)$/
+// 'facing' = the side the clicked block is on (hoppers point into what they're placed against)
+const FACES_CLICKED = /^hopper$/
+// Look up / down to get facing down / up
+const LOOK_VERTICAL = /^(barrel|dispenser|dropper|piston|sticky_piston)$/
+
 // Notchian yaw (degrees) you need to look toward a horizontal direction
 const LOOK_YAW = { south: 0, west: 90, north: 180, east: -90 }
 const OPPOSITE = { north: 'south', south: 'north', east: 'west', west: 'east' }
-
-const key = (x, y, z) => `${x},${y},${z}`
 
 class StuckError extends Error {}
 /** Resolve p, or throw StuckError if it takes longer than ms (the bot is standing still / frozen). */
@@ -32,12 +41,26 @@ class Builder {
     this.blocks = schem.blocks
     this.done = new Uint8Array(this.blocks.length)
     this.skipUntil = new Float64Array(this.blocks.length)
-    this.index = new Map()
+    // Block lookup by world position: a flat grid over the build's bounding box (small even for huge builds)
+    let minX = Infinity; let minY = Infinity; let minZ = Infinity; let maxX = -Infinity; let maxY = -Infinity; let maxZ = -Infinity
+    for (const b of this.blocks) {
+      if (b.x < minX) minX = b.x; if (b.y < minY) minY = b.y; if (b.z < minZ) minZ = b.z
+      if (b.x > maxX) maxX = b.x; if (b.y > maxY) maxY = b.y; if (b.z > maxZ) maxZ = b.z
+    }
+    if (!this.blocks.length) { minX = minY = minZ = 0; maxX = maxY = maxZ = 0 }
+    this.gMin = new Vec3(this.base.x + minX, this.base.y + minY, this.base.z + minZ)
+    this.gSize = [maxX - minX + 1, maxY - minY + 1, maxZ - minZ + 1]
+    this.grid = new Int32Array(this.gSize[0] * this.gSize[1] * this.gSize[2]).fill(-1)
     this.buildItems = new Set()
     for (let i = 0; i < this.blocks.length; i++) {
       const b = this.blocks[i]
-      this.index.set(key(this.base.x + b.x, this.base.y + b.y, this.base.z + b.z), i)
+      this.grid[this.cell(this.base.x + b.x, this.base.y + b.y, this.base.z + b.z)] = i
       this.buildItems.add(b.item)
+    }
+    // Compatible with the old Map-style lookups
+    this.index = {
+      get: (k) => { const [x, y, z] = k.split(',').map(Number); return this.at(x, y, z) },
+      has: (k) => { const [x, y, z] = k.split(',').map(Number); return this.at(x, y, z) !== undefined }
     }
     this.placed = 0
     this.phase = 'starting'
@@ -46,6 +69,19 @@ class Builder {
     this.chestTried = new Set()
     this.idlePasses = 0
     this.stash = new Stash(this)
+  }
+
+  cell (x, y, z) {
+    const dx = x - this.gMin.x; const dy = y - this.gMin.y; const dz = z - this.gMin.z
+    return (dy * this.gSize[2] + dz) * this.gSize[0] + dx
+  }
+
+  /** Index of the schematic block at a world position, or undefined. */
+  at (x, y, z) {
+    const dx = x - this.gMin.x; const dy = y - this.gMin.y; const dz = z - this.gMin.z
+    if (dx < 0 || dy < 0 || dz < 0 || dx >= this.gSize[0] || dy >= this.gSize[1] || dz >= this.gSize[2]) return undefined
+    const i = this.grid[this.cell(x, y, z)]
+    return i < 0 ? undefined : i
   }
 
   attach (bot, hover, walking = false) {
@@ -59,8 +95,30 @@ class Builder {
     return new Vec3(this.base.x + b.x, this.base.y + b.y, this.base.z + b.z)
   }
 
-  matches (block, b) {
+  /** Where a chest's other half goes (null for a single chest). */
+  chestPartner (pos, b) {
+    if (!IS_CHEST.test(b.name) || !b.props.facing || !b.props.type || b.props.type === 'single') return null
+    const dir = b.props.type === 'left' ? CW[b.props.facing] : CCW[b.props.facing]
+    return dir ? pos.plus(DIRV[dir]) : null
+  }
+
+  matches (block, b, pos = null) {
     if (!block || block.name !== b.name) return false
+    if (IS_CHEST.test(b.name) && b.props.facing) {
+      const p = block.getProperties()
+      if (p.facing !== b.props.facing) return false
+      if (p.type === b.props.type) return true
+      // Half of a double chest whose other half isn't there yet: fine for now, the partner joins it
+      if (p.type === 'single' && pos) {
+        const pp = this.chestPartner(pos, b)
+        const other = pp && this.bot.blockAt(pp)
+        return !!other && !IS_CHEST.test(other.name)
+      }
+      return false
+    }
+    if ((FACES_CLICKED.test(b.name) || WALL_HUNG.test(b.name)) && b.props.facing) {
+      if (String(block.getProperties().facing) !== b.props.facing) return false
+    }
     if (this.cfg.strictStates) {
       const p = block.getProperties()
       for (const k of Object.keys(b.props)) if (String(p[k]) !== b.props[k]) return false
@@ -85,8 +143,9 @@ class Builder {
     let n = 0
     for (let i = 0; i < this.blocks.length; i++) {
       if (this.done[i]) continue
-      const block = bot.blockAt(this.worldPos(i))
-      if (block && this.matches(block, this.blocks[i])) this.markDone(i)
+      const pos = this.worldPos(i)
+      const block = bot.blockAt(pos)
+      if (block && this.matches(block, this.blocks[i], pos)) this.markDone(i)
       if (++n % 20000 === 0) await sleep(1) // stay responsive on huge builds
     }
     this.log(`Scan: ${this.status()} already built.`)
@@ -101,10 +160,38 @@ class Builder {
 
   freeSlots () { return this.bot.inventory.emptySlotCount() }
 
-  hasSupport (pos) {
-    for (const d of DIRS) {
-      const b = this.bot.blockAt(pos.plus(d))
-      if (b && b.boundingBox === 'block' && !CLICKABLE.test(b.name)) return true
+  /**
+   * Which neighbours this block may be placed against (the bot sneaks, so chests, hoppers etc.
+   * can be clicked without opening them). Some blocks only come out right against one side.
+   */
+  allowedDirs (pos, b) {
+    const f = b.props.facing
+    if (FACES_CLICKED.test(b.name) && DIRV[f]) return [DIRV[f]]
+    if (WALL_HUNG.test(b.name) && DIRV[f]) return [DIRV[f].scaled(-1)]
+    if (/lantern$/.test(b.name) && b.props.hanging) return [b.props.hanging === 'true' ? DIRV.up : DIRV.down]
+    if (IS_CHEST.test(b.name)) {
+      const pp = this.chestPartner(pos, b)
+      const other = pp && this.bot.blockAt(pp)
+      if (other && other.name === b.name && String(other.getProperties().type) === 'single' && String(other.getProperties().facing) === f) {
+        return [pp.minus(pos)] // click the other half: they join as a double chest
+      }
+      // Don't click the side of some other single chest, it would join that one
+      return DIRS.filter(d => {
+        if (d.y !== 0) return true
+        const n = this.bot.blockAt(pos.plus(d))
+        return !(n && IS_CHEST.test(n.name) && String(n.getProperties().type) === 'single')
+      })
+    }
+    return DIRS
+  }
+
+  canClick (block) {
+    return !!block && block.boundingBox === 'block'
+  }
+
+  hasSupport (pos, b) {
+    for (const d of (b ? this.allowedDirs(pos, b) : DIRS)) {
+      if (this.canClick(this.bot.blockAt(pos.plus(d)))) return true
     }
     return false
   }
@@ -119,13 +206,13 @@ class Builder {
 
     const pick = (useAxis) => {
       let best = null; let bestScore = -Infinity
-      for (const d of DIRS) {
+      for (const d of this.allowedDirs(pos, b)) {
         if (useAxis && axis && ((d.x !== 0 && axis !== 'x') || (d.y !== 0 && axis !== 'y') || (d.z !== 0 && axis !== 'z'))) continue
         if (half === 'top' && d.y === -1) continue // top of the block below = bottom half
         if (half === 'bottom' && d.y === 1) continue // bottom of the block above = top half
         const refPos = pos.plus(d)
         const ref = this.bot.blockAt(refPos)
-        if (!ref || ref.boundingBox !== 'block' || CLICKABLE.test(ref.name)) continue
+        if (!this.canClick(ref)) continue
         const face = d.scaled(-1) // from the reference block toward pos
         const hit = refPos.offset(0.5 + face.x * 0.5, 0.5 + face.y * 0.5, 0.5 + face.z * 0.5)
         const dist = eye.distanceTo(hit)
@@ -155,7 +242,7 @@ class Builder {
     const pos = this.worldPos(i)
     const cur = bot.blockAt(pos)
     if (!cur) return false
-    if (this.matches(cur, b)) { this.markDone(i); return true }
+    if (this.matches(cur, b, pos)) { this.markDone(i); return true }
     let r
     if (b.props.type === 'double' && cur.name === b.name) {
       // Second half of a double slab: click the slab that's already there
@@ -169,9 +256,16 @@ class Builder {
     if (!await this.equipItem(b.item)) return false
 
     const opts = { half: r.half || undefined, swingArm: 'right' }
-    if (b.props.facing && LOOK_YAW[b.props.facing] !== undefined) {
+    const f = b.props.facing
+    if (LOOK_VERTICAL.test(b.name) && (f === 'up' || f === 'down')) {
+      // Barrels etc. face away from you: look down for 'up', up for 'down'
+      await bot.look(bot.entity.yaw, f === 'up' ? -Math.PI / 2 : Math.PI / 2, true)
+      await bot.waitForTicks(1)
+      opts.forceLook = 'ignore'
+    } else if (f && LOOK_YAW[f] !== undefined) {
       // Face the block the right way: look in the direction the block needs, then click
-      const lookDir = FACE_SAME_AS_PLAYER.test(b.name) ? b.props.facing : OPPOSITE[b.props.facing]
+      let lookDir = FACE_SAME_AS_PLAYER.test(b.name) ? f : OPPOSITE[f]
+      if (/anvil$/.test(b.name)) lookDir = CCW[f] // anvils turn a quarter clockwise from where you look
       const yaw = (180 - LOOK_YAW[lookDir]) * Math.PI / 180
       await bot.look(yaw, 0, true)
       await bot.waitForTicks(1)
@@ -188,7 +282,7 @@ class Builder {
       // fall through and check the world
     }
     const after = bot.blockAt(pos)
-    if (after && this.matches(after, b)) { this.markDone(i); return true }
+    if (after && this.matches(after, b, pos)) { this.markDone(i); return true }
     return false
   }
 
@@ -246,8 +340,8 @@ class Builder {
       const pos = this.worldPos(i)
       const block = bot.blockAt(pos)
       if (!block) return { i, unloaded: true, missing, firstUndone } // fly there so it loads
-      if (this.matches(block, b)) { this.markDone(i); continue }
-      if (!this.cfg.airPlace && !this.hasSupport(pos)) continue
+      if (this.matches(block, b, pos)) { this.markDone(i); continue }
+      if (!this.cfg.airPlace && !this.hasSupport(pos, b)) continue
       return { i, missing, firstUndone, far }
     }
     this.firstUndone = firstUndone < 0 ? this.blocks.length : firstUndone
@@ -255,7 +349,19 @@ class Builder {
   }
 
   /** Place every unfinished block in reach that we have items for, bottom-up. */
+  /** Sneak so clicking chests / hoppers / scaffolding places against them instead of opening or stacking. */
+  setSneak (on) {
+    if (this.sneaking === on) return
+    this.sneaking = on
+    try { this.bot.setControlState('sneak', on) } catch (e) {}
+  }
+
   async placeAround () {
+    if (!this.sneaking) { this.setSneak(true); await this.bot.waitForTicks(2) }
+    try { return await this.placeAroundInner() } finally { this.setSneak(false) }
+  }
+
+  async placeAroundInner () {
     const bot = this.bot
     const eye = bot.entity.position.offset(0, bot.entity.eyeHeight, 0)
     const r = Math.ceil(this.cfg.reach)
@@ -264,7 +370,7 @@ class Builder {
       for (let dx = -r; dx <= r; dx++) {
         for (let dz = -r; dz <= r; dz++) {
           const x = Math.floor(eye.x) + dx; const y = Math.floor(eye.y) + dy; const z = Math.floor(eye.z) + dz
-          const i = this.index.get(key(x, y, z))
+          const i = this.at(x, y, z)
           if (i === undefined || this.done[i] || this.skipUntil[i] > Date.now()) continue
           const d = eye.distanceTo(new Vec3(x + 0.5, y + 0.5, z + 0.5))
           if (d > this.cfg.reach) continue
@@ -283,7 +389,7 @@ class Builder {
         const b = this.blocks[i]
         if (this.count(b.item) <= 0) continue
         const pos = this.worldPos(i)
-        if (!this.cfg.airPlace && !this.hasSupport(pos)) continue
+        if (!this.cfg.airPlace && !this.hasSupport(pos, b)) continue
         let ok = false
         try {
           ok = await withTimeout(this.placeAt(i), this.cfg.stuckSeconds * 1000)
@@ -445,7 +551,7 @@ class Builder {
       for (let dz = -3; dz <= 3; dz++) {
         for (let dy = -1; dy <= 1; dy++) {
           const p = c.offset(dx, dy, dz)
-          if (p.equals(c) || this.index.has(key(p.x, p.y, p.z)) || this.index.has(key(p.x, p.y + 1, p.z))) continue
+          if (p.equals(c) || this.at(p.x, p.y, p.z) !== undefined || this.at(p.x, p.y + 1, p.z) !== undefined) continue
           const here = bot.blockAt(p); const up = bot.blockAt(p.offset(0, 1, 0)); const down = bot.blockAt(p.offset(0, -1, 0))
           if (!here || !up || !down) continue
           if (here.name !== 'air' || up.name !== 'air' || down.boundingBox !== 'block' || CLICKABLE.test(down.name)) continue

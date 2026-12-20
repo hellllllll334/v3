@@ -54,6 +54,9 @@ Long trips (over 16 blocks) are flown at **Elytra fly speed** (default 2 blocks/
 - Some food (apples are fine).
 
 ## How it builds
+- Sneaks while placing, so it can place against chests, hoppers and scaffolding without opening them, and scaffolding goes exactly where the schematic says.
+- Places each block against the side that makes it come out right: hoppers point into the block they're placed on, ladders and wall torches hang on the right wall, and double chests are joined by clicking their own other half (never the chest next door). A sideways hopper or wrongly joined chest doesn't count as done.
+- Big builds (hundreds of thousands of blocks) are fine: bots building the same schematic share one copy of it.
 - Bottom-up, using everything it carries before going back to the chest. It takes everything out of each shulker (setting), breaks the box, picks it up and puts it back.
 - Blocks with nothing next to them wait until a neighbour is built (turn on Air place for floating builds).
 - Skips blocks further than "Skip blocks further than" from the bot, and skips a block for a few minutes if it gets stuck on it.
