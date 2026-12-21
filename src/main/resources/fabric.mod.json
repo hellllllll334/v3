@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "sky-tree-finder",
+  "version": "${version}",
+  "name": "Sky Tree Finder",
+  "description": "Elytra-flies a search pattern on 6b6t and notifies you when it finds a Christmas tree.",
+  "authors": ["Sky"],
+  "icon": "assets/skytreefinder/icon.png",
+  "environment": "client",
+  "entrypoints": {
+    "meteor": ["com.sky.treefinder.TreeFinderAddon"]
+  },
+  "custom": {
+    "meteor-client:color": "255,105,180"
+  },
+  "depends": {
+    "java": ">=21",
+    "minecraft": ["${mc_version}"],
+    "meteor-client": "*"
+  }
+}
