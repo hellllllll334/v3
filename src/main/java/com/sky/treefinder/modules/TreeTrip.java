@@ -322,6 +322,7 @@ public abstract class TreeTrip extends Module {
 
         int x = tree.x(), z = tree.z();
         RoofScan.Column spot = column(x, z);
+        boolean roofHere = spot.hasRoof();
         if (digRoof.get() && spot.hasRoof() || spot.land() == RoofScan.LAVA) {
             // Take a hole or a thin spot close by if that is quicker, and stay away from bedrock and lava
             double best = cost(spot);
@@ -347,7 +348,7 @@ public abstract class TreeTrip extends Module {
         landX = x + 0.5;
         landZ = z + 0.5;
         groundY = spot.landY();
-        throughRoof = spot.hasRoof();
+        throughRoof = roofHere || spot.hasRoof(); // also when using a hole that is already there, to clear its edges
         overWater = spot.land() == RoofScan.WATER;
         if (spot.dig() > 0) info("Roof above tree %s, digging through %s blocks.", tree.number(), spot.dig());
         go(State.Descend);
