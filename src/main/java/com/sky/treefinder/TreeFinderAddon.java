@@ -2,6 +2,7 @@ package com.sky.treefinder;
 
 import com.sky.treefinder.commands.TreeScanCommand;
 import com.sky.treefinder.modules.TreeFinder;
+import com.sky.treefinder.modules.TreeHomes;
 import meteordevelopment.meteorclient.addons.MeteorAddon;
 import meteordevelopment.meteorclient.commands.Commands;
 import meteordevelopment.meteorclient.systems.modules.Category;
@@ -14,6 +15,7 @@ public class TreeFinderAddon extends MeteorAddon {
     @Override
     public void onInitialize() {
         Modules.get().add(new TreeFinder());
+        Modules.get().add(new TreeHomes());
         Commands.add(new TreeScanCommand());
     }
 
