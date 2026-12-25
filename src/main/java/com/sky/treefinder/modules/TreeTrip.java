@@ -52,13 +52,13 @@ public abstract class TreeTrip extends Module {
     // Trees
 
     private final Setting<List<String>> trees = sgTrees.add(new StringListSetting.Builder()
-        .name("trees")
-        .description("Overworld trees to visit: number x z. 20 and 23 are in the Nether, so they aren't here.")
+        .name("tree-list") // was "trees": a new name, so an older saved list doesn't replace these spots
+        .description("Overworld trees to visit: number x z. 20 is in the Nether and 23 is in the End, so they aren't here.")
         .defaultValue(
-            "1 5092 5399", "2 6830 -3016", "3 8905 -1945", "4 7187 -6791", "5 -5833 2711", "6 -5651 -1164",
-            "7 2131 -6168", "8 -1993 6007", "9 -1532 -6216", "10 -5628 2930", "11 -5500 -3150", "12 -3383 5350",
-            "13 5318 3380", "14 6041 1385", "15 5732 -2185", "16 6450 -717", "17 -4792 -3887", "18 -860 3940",
-            "19 7867 3515", "21 -7656 -5064", "22 8098 -5245"
+            "1 5092 5406", "2 6828 -3013", "3 8994 -1893", "4 7189 -6790", "5 -5839 2709", "6 -5645 -1169",
+            "7 2153 -6153", "8 -1987 6014", "9 -1534 -6223", "10 -5630 2930", "11 -5485 -3140", "12 -3383 5350",
+            "13 5340 3370", "14 6041 1385", "15 5740 -2185", "16 6445 -715", "17 -4800 -3890", "18 -840 3928",
+            "19 7867 3515", "21 -7642 -5050", "22 8098 -5245", "24 -4190 7839"
         )
         .build()
     );
@@ -134,6 +134,7 @@ public abstract class TreeTrip extends Module {
     private int openSentTick, takeoffTicks, nextSwapTick;
     private double landX, landZ, holdY;
     private int groundY;
+    private int walkedTo;
     private boolean throughRoof, overWater, roofWarned;
 
     // The block being broken
@@ -196,6 +197,7 @@ public abstract class TreeTrip extends Module {
         ticks = finishedTrees = takeoffTicks = nextSwapTick = 0;
         openSentTick = -100;
         roofWarned = false;
+        walkedTo = 0;
         onStart();
 
         Set<Integer> finished = doneNumbers();
@@ -534,6 +536,21 @@ public abstract class TreeTrip extends Module {
         next();
     }
 
+    /** Walks the last few blocks if we came down beside the tree. True while walking. Only tried once per tree, in case we fall off something. */
+    protected final boolean walkToTree(Known tree, int ticksHere) {
+        double x = tree.x() + 0.5, z = tree.z() + 0.5;
+        if (walkedTo == tree.number()) return false;
+        if (ticksHere > 100 || distance(x, z) < 0.8 || !land.get()) {
+            walkedTo = tree.number();
+            return false;
+        }
+        if (mc.player.isGliding() || mc.player.isTouchingWater()) return false;
+        mc.player.setYaw((float) Math.toDegrees(Math.atan2(z - mc.player.getZ(), x - mc.player.getX())) - 90f);
+        if (mc.player.isOnGround()) holdY = mc.player.getY();
+        keys(true, mc.player.horizontalCollision && mc.player.isOnGround(), false);
+        return true;
+    }
+
     protected final int treesLeft() { return route.size(); }
 
     private void next() {
@@ -556,6 +573,7 @@ public abstract class TreeTrip extends Module {
             return true;
         }
         if (Math.abs(mc.player.getY() - holdY) < 3) return true;
+        if (route.peek() != null) walkedTo = route.peek().number(); // fell off, don't walk there again
         go(State.Fly);
         return false;
     }
